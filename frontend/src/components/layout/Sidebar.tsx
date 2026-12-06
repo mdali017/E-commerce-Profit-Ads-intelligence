@@ -1,13 +1,22 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { MAIN_NAVIGATION } from "@/constants/navigation";
 import { cn } from "@/lib/utils";
-import { ShieldAlert, Sparkles } from "lucide-react";
+import { authStorage } from "@/lib/auth";
+import { ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
 
 export function Sidebar() {
   const pathname = usePathname();
+  const [showAdminLink, setShowAdminLink] = useState(false);
+
+  useEffect(() => {
+    const user = authStorage.getUser();
+    const impersonating = authStorage.isImpersonating();
+    setShowAdminLink(!!user?.is_superuser && !impersonating);
+  }, []);
 
   return (
     <aside className="w-64 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex flex-col h-screen fixed left-0 top-0 z-30">
@@ -57,6 +66,20 @@ export function Sidebar() {
             </Link>
           );
         })}
+        {showAdminLink && (
+          <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="px-3 pb-2 text-[11px] font-semibold text-indigo-500 dark:text-indigo-400 uppercase tracking-wider">
+              Platform Ops
+            </div>
+            <Link
+              href="/admin"
+              className="flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 transition-colors"
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0 text-indigo-600 dark:text-amber-400" />
+              <span className="truncate">Super Admin Console</span>
+            </Link>
+          </div>
+        )}
       </nav>
 
       {/* Footer Info Box */}

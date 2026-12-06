@@ -1,4 +1,4 @@
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, EmailStr
 from datetime import datetime
 from app.modules.workspaces.models import UserRole
@@ -25,6 +25,10 @@ class WorkspaceResponse(WorkspaceBase):
     id: str
     slug: str
     date_basis: str
+    status: str = "active"
+    plan_tier: str = "free"
+    limits: Optional[Dict[str, Any]] = None
+    suspended_reason: Optional[str] = None
     created_at: datetime
 
     class Config:

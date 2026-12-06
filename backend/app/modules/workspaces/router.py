@@ -1,5 +1,5 @@
 from typing import List
-from fastapi import APIRouter, Depends, status, HTTPException
+from fastapi import APIRouter, Depends, Request, status, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -32,10 +32,23 @@ async def create_workspace(
 
 @router.get("/me", response_model=List[MembershipResponse])
 async def list_my_workspaces(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List all workspaces the authenticated user belongs to."""
+    """List all workspaces the authenticated user belongs to (or the impersonated workspace in support mode)."""
+    payload = getattr(request.state, "token_payload", {}) or {}
+    if payload.get("token_type") == "impersonation" and payload.get("impersonated_tenant_id"):
+        tenant = await WorkspaceService.get_workspace(db, payload["impersonated_tenant_id"])
+        return [
+            MembershipResponse(
+                id="impersonation",
+                tenant_id=tenant.id,
+                user_id=current_user.id,
+                role=UserRole.OWNER,
+                tenant=WorkspaceResponse.model_validate(tenant),
+            )
+        ]
     return await WorkspaceService.get_user_workspaces(db, current_user)
 
 

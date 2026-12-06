@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
 
+    # Initial Platform Super Admin (optional bootstrap via seed_admin CLI)
+    INITIAL_SUPERUSER_EMAIL: Optional[str] = None
+    INITIAL_SUPERUSER_PASSWORD: Optional[str] = None
+    INITIAL_SUPERUSER_NAME: str = "Platform Super Admin"
+
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
-from app.modules.workspaces.models import Tenant, Membership, UserRole
+from app.modules.workspaces.models import Tenant, Membership, UserRole, TenantStatus, PlanTier, PLAN_TIER_DEFAULTS
 from app.modules.workspaces.schemas import (
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -35,6 +35,9 @@ class WorkspaceService:
             slug=slug,
             currency=workspace_in.currency or "BDT",
             timezone=workspace_in.timezone or "Asia/Dhaka",
+            status=TenantStatus.ACTIVE.value,
+            plan_tier=PlanTier.FREE.value,
+            limits=dict(PLAN_TIER_DEFAULTS[PlanTier.FREE.value]),
         )
         db.add(tenant)
         await db.flush()

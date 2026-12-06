@@ -11,6 +11,7 @@ from app.core.http import close_http_client
 from app.core.redis import ping_redis
 from app.modules.couriers.migrations import ensure_courier_schema
 from app.modules.couriers.tasks import courier_background_sync_loop
+from app.modules.superadmin.migrations import ensure_superadmin_schema
 
 # Import all module models so Base.metadata knows about them
 import app.modules.auth.models  # noqa: F401
@@ -22,6 +23,7 @@ import app.modules.ads.models  # noqa: F401
 import app.modules.finance.models  # noqa: F401
 import app.modules.crm.models  # noqa: F401
 import app.modules.analytics.models  # noqa: F401
+import app.modules.superadmin.models  # noqa: F401
 
 
 
@@ -36,6 +38,7 @@ from app.modules.finance.router import router as finance_router
 from app.modules.crm.router import router as crm_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.jobs.router import router as jobs_router
+from app.modules.superadmin.router import router as superadmin_router, platform_router
 
 
 @asynccontextmanager
@@ -44,6 +47,7 @@ async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     await ensure_courier_schema(engine)
+    await ensure_superadmin_schema(engine)
 
     # Start periodic eCourier polling & Pathao token refresh loop
     sync_task = asyncio.create_task(courier_background_sync_loop())
@@ -131,4 +135,6 @@ app.include_router(finance_router, prefix=settings.API_V1_STR)
 app.include_router(crm_router, prefix=settings.API_V1_STR)
 app.include_router(analytics_router, prefix=settings.API_V1_STR)
 app.include_router(jobs_router, prefix=settings.API_V1_STR)
+app.include_router(superadmin_router, prefix=settings.API_V1_STR)
+app.include_router(platform_router, prefix=settings.API_V1_STR)
 

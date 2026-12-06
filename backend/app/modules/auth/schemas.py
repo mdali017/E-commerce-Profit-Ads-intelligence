@@ -18,13 +18,26 @@ class UserLogin(BaseModel):
     password: str
 
 
+class ImpersonationContextSchema(BaseModel):
+    active: bool = True
+    tenant_id: str
+    tenant_name: Optional[str] = None
+    read_only: bool = True
+    impersonated_by: str
+
+
 class UserResponse(UserBase):
     id: str
     is_active: bool
+    is_superuser: bool = False
     created_at: datetime
 
     class Config:
         from_attributes = True
+
+
+class AuthMeResponse(UserResponse):
+    impersonation: Optional[ImpersonationContextSchema] = None
 
 
 class Token(BaseModel):

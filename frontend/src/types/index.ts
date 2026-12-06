@@ -6,6 +6,7 @@ export interface User {
   full_name: string | null;
   phone_number: string | null;
   is_active: boolean;
+  is_superuser?: boolean;
   created_at: string;
 }
 
@@ -16,6 +17,10 @@ export interface Workspace {
   currency: string;
   timezone: string;
   date_basis: string;
+  status?: string;
+  plan_tier?: string;
+  limits?: Record<string, any> | null;
+  suspended_reason?: string | null;
   created_at: string;
 }
 

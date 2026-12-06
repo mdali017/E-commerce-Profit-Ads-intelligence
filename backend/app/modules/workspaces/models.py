@@ -1,6 +1,6 @@
 import uuid
 from enum import Enum
-from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum, DateTime, Text, JSON
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 from app.common.models import TimestampMixin
@@ -14,6 +14,55 @@ class UserRole(str, Enum):
     ACCOUNTANT = "accountant"
 
 
+class TenantStatus(str, Enum):
+    ACTIVE = "active"
+    TRIAL = "trial"
+    SUSPENDED = "suspended"
+
+
+class PlanTier(str, Enum):
+    FREE = "free"
+    STARTER = "starter"
+    GROWTH = "growth"
+    ENTERPRISE = "enterprise"
+
+
+PLAN_TIER_DEFAULTS = {
+    PlanTier.FREE.value: {
+        "max_orders_per_month": 250,
+        "max_team_members": 2,
+        "ai_briefing_enabled": True,
+        "sms_enabled": True,
+        "meta_ads_enabled": True,
+        "courier_sync_enabled": True,
+    },
+    PlanTier.STARTER.value: {
+        "max_orders_per_month": 1500,
+        "max_team_members": 5,
+        "ai_briefing_enabled": True,
+        "sms_enabled": True,
+        "meta_ads_enabled": True,
+        "courier_sync_enabled": True,
+    },
+    PlanTier.GROWTH.value: {
+        "max_orders_per_month": 10000,
+        "max_team_members": 15,
+        "ai_briefing_enabled": True,
+        "sms_enabled": True,
+        "meta_ads_enabled": True,
+        "courier_sync_enabled": True,
+    },
+    PlanTier.ENTERPRISE.value: {
+        "max_orders_per_month": 100000,
+        "max_team_members": 100,
+        "ai_briefing_enabled": True,
+        "sms_enabled": True,
+        "meta_ads_enabled": True,
+        "courier_sync_enabled": True,
+    },
+}
+
+
 class Tenant(Base, TimestampMixin):
     __tablename__ = "tenants"
 
@@ -23,6 +72,13 @@ class Tenant(Base, TimestampMixin):
     currency = Column(String(10), default="BDT", nullable=False)
     timezone = Column(String(50), default="Asia/Dhaka", nullable=False)
     date_basis = Column(String(20), default="order_date", nullable=False)  # order_date or delivery_date
+
+    # Platform Governance & Plan Tier
+    status = Column(String(30), default=TenantStatus.ACTIVE.value, nullable=False, index=True)
+    plan_tier = Column(String(30), default=PlanTier.FREE.value, nullable=False, index=True)
+    limits = Column(JSON, nullable=True)
+    suspended_reason = Column(Text, nullable=True)
+    suspended_at = Column(DateTime, nullable=True)
 
     memberships = relationship("Membership", back_populates="tenant", cascade="all, delete-orphan")
 

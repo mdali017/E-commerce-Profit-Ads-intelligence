@@ -16,7 +16,8 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (authStorage.getToken()) {
-      router.replace("/overview");
+      const u = authStorage.getUser();
+      router.replace(u?.is_superuser && !authStorage.isImpersonating() ? "/admin" : "/overview");
     }
   }, [router]);
 
@@ -71,7 +72,7 @@ export default function LoginPage() {
         }
       }
 
-      router.push("/overview");
+      router.push(data.user.is_superuser ? "/admin" : "/overview");
     } catch (err: any) {
       setError(err.message || "Failed to log in. Please check your credentials.");
     } finally {

@@ -6,7 +6,7 @@ from fastapi import HTTPException, status
 from app.core.security import get_password_hash, verify_password, create_access_token
 from app.modules.auth.models import User
 from app.modules.auth.schemas import UserCreate, UserLogin, Token
-from app.modules.workspaces.models import Tenant, Membership, UserRole
+from app.modules.workspaces.models import Tenant, Membership, UserRole, TenantStatus, PlanTier, PLAN_TIER_DEFAULTS
 
 
 class AuthService:
@@ -42,6 +42,9 @@ class AuthService:
             slug=slug,
             currency="BDT",
             timezone="Asia/Dhaka",
+            status=TenantStatus.ACTIVE.value,
+            plan_tier=PlanTier.FREE.value,
+            limits=dict(PLAN_TIER_DEFAULTS[PlanTier.FREE.value]),
         )
         db.add(tenant)
         await db.flush()
@@ -102,6 +105,9 @@ class AuthService:
                 slug=slug,
                 currency="BDT",
                 timezone="Asia/Dhaka",
+                status=TenantStatus.ACTIVE.value,
+                plan_tier=PlanTier.FREE.value,
+                limits=dict(PLAN_TIER_DEFAULTS[PlanTier.FREE.value]),
             )
             db.add(tenant)
             await db.flush()

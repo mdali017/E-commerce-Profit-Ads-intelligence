@@ -1,6 +1,6 @@
 from typing import Optional, List, Any
 from dataclasses import dataclass
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,10 +22,15 @@ class TenantContext:
     membership: Any
     role: Any
     tenant: Any
+    is_impersonated: bool = False
+    impersonated_by: Optional[str] = None
+    read_only: bool = False
 
 
 async def get_current_user(
-    db: AsyncSession = Depends(get_db), token: str = Depends(oauth2_scheme)
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token: str = Depends(oauth2_scheme),
 ):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -48,10 +53,50 @@ async def get_current_user(
     user = result.scalars().first()
     if user is None or not user.is_active:
         raise credentials_exception
+
+    request.state.token_payload = payload
+
+    # Enforce strict read-only support impersonation guard across all non-safe HTTP methods
+    if payload.get("token_type") == "impersonation" or payload.get("read_only") is True:
+        if not user.is_superuser:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Impersonation session invalidated: Super Admin privileges required.",
+            )
+        if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Read-only support impersonation mode: modifying workspace data is disabled.",
+            )
+
     return user
 
 
+async def require_superuser(
+    request: Request,
+    current_user=Depends(get_current_user),
+):
+    """
+    Platform-level Super Admin dependency guard.
+    Blocks standard workspace users and blocks active support impersonation tokens.
+    """
+    if not getattr(current_user, "is_superuser", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Super Admin privileges required to access this resource.",
+        )
+
+    payload = getattr(request.state, "token_payload", {}) or {}
+    if payload.get("token_type") == "impersonation":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Exit support impersonation mode before calling Super Admin endpoints.",
+        )
+    return current_user
+
+
 async def get_tenant_context(
+    request: Request,
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -59,10 +104,41 @@ async def get_tenant_context(
     """
     Validates that the current user has access to the workspace (tenant)
     and returns a structured TenantContext with membership & role.
-    If X-Tenant-ID header is omitted or empty, automatically resolves the user's
-    primary/active workspace so authenticated requests never fail needlessly.
+    Supports Super Admin read-only impersonation tokens and blocks suspended workspaces.
     """
-    from app.modules.workspaces.models import Membership, Tenant, UserRole
+    from app.modules.workspaces.models import Membership, Tenant, TenantStatus, PlanTier, PLAN_TIER_DEFAULTS, UserRole
+
+    payload = getattr(request.state, "token_payload", {}) or {}
+    if payload.get("token_type") == "impersonation":
+        imp_tenant_id = payload.get("impersonated_tenant_id")
+        if not imp_tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid impersonation token: missing target workspace.",
+            )
+        if x_tenant_id and x_tenant_id.strip() not in ("", "undefined", "null") and x_tenant_id != imp_tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Impersonation token is scoped strictly to the inspected workspace.",
+            )
+
+        t_res = await db.execute(select(Tenant).where(Tenant.id == imp_tenant_id))
+        tenant = t_res.scalars().first()
+        if not tenant:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Inspected workspace no longer exists.",
+            )
+        return TenantContext(
+            tenant_id=tenant.id,
+            user=current_user,
+            membership=None,
+            role=UserRole.OWNER,
+            tenant=tenant,
+            is_impersonated=True,
+            impersonated_by=payload.get("impersonated_by") or current_user.id,
+            read_only=bool(payload.get("read_only", True)),
+        )
 
     # Fallback if X-Tenant-ID header was omitted or invalid
     if not x_tenant_id or x_tenant_id.strip() in ("", "undefined", "null"):
@@ -84,6 +160,9 @@ async def get_tenant_context(
                 slug=slug,
                 currency="BDT",
                 timezone="Asia/Dhaka",
+                status=TenantStatus.ACTIVE.value,
+                plan_tier=PlanTier.FREE.value,
+                limits=dict(PLAN_TIER_DEFAULTS[PlanTier.FREE.value]),
             )
             db.add(new_tenant)
             await db.flush()
@@ -95,6 +174,13 @@ async def get_tenant_context(
             db.add(membership)
             await db.commit()
             await db.refresh(membership, ["tenant"])
+
+        if getattr(membership.tenant, "status", TenantStatus.ACTIVE.value) == TenantStatus.SUSPENDED.value:
+            reason = getattr(membership.tenant, "suspended_reason", None)
+            detail = "This workspace has been suspended. Please contact platform support."
+            if reason:
+                detail = f"{detail} Reason: {reason}"
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
         return TenantContext(
             tenant_id=membership.tenant_id,
@@ -119,6 +205,14 @@ async def get_tenant_context(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this workspace",
         )
+
+    if getattr(membership.tenant, "status", TenantStatus.ACTIVE.value) == TenantStatus.SUSPENDED.value:
+        reason = getattr(membership.tenant, "suspended_reason", None)
+        detail = "This workspace has been suspended. Please contact platform support."
+        if reason:
+            detail = f"{detail} Reason: {reason}"
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
     return TenantContext(
         tenant_id=x_tenant_id,
         user=current_user,

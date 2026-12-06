@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, ChevronDown, Bell, LogOut, Check } from "lucide-react";
+import { Building2, ChevronDown, Bell, LogOut, Check, ShieldCheck } from "lucide-react";
 import { authStorage, UserProfile } from "@/lib/auth";
 import { apiClient } from "@/lib/api";
 
@@ -180,6 +181,16 @@ export function Header() {
                   {user?.email || "owner@brand.com"}
                 </div>
               </div>
+              {user?.is_superuser && !authStorage.isImpersonating() && (
+                <Link
+                  href="/admin"
+                  onClick={() => setIsUserMenuOpen(false)}
+                  className="w-full px-3.5 py-2 text-left text-xs text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 flex items-center gap-2 transition-colors font-semibold border-b border-slate-100 dark:border-slate-800"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Super Admin Console</span>
+                </Link>
+              )}
               <button
                 onClick={handleLogout}
                 className="w-full px-3.5 py-2 text-left text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-2 transition-colors cursor-pointer"
