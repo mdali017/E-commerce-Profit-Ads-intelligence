@@ -1,11 +1,14 @@
 import re
+from datetime import datetime
 from typing import List
 from fastapi import HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.modules.workspaces.models import Tenant, Membership, UserRole, TenantStatus, PlanTier, PLAN_TIER_DEFAULTS
+from app.modules.workspaces.quotas import enforce_team_member_quota, resolve_tenant_limits
 from app.modules.workspaces.schemas import (
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -14,6 +17,8 @@ from app.modules.workspaces.schemas import (
     WorkspaceMemberInvite,
     WorkspaceMemberUpdate,
     WorkspaceMemberDetail,
+    WorkspaceUsageCounters,
+    WorkspaceUsageResponse,
 )
 from app.modules.auth.models import User
 
@@ -131,7 +136,10 @@ class WorkspaceService:
                 detail="User is already a member of this workspace.",
             )
 
-        # 3. Create membership
+        # 3. Enforce plan team seat quota
+        await enforce_team_member_quota(db, tenant_id)
+
+        # 4. Create membership
         new_mem = Membership(
             tenant_id=tenant_id,
             user_id=target_user.id,
@@ -184,8 +192,12 @@ class WorkspaceService:
 
         membership.role = update_in.role
         await db.commit()
-        await db.refresh(membership)
-        return membership
+        refreshed = await db.execute(
+            select(Membership)
+            .where(Membership.id == membership.id)
+            .options(selectinload(Membership.user))
+        )
+        return refreshed.scalars().first()
 
     @staticmethod
     async def remove_member(
@@ -219,3 +231,101 @@ class WorkspaceService:
         await db.delete(membership)
         await db.commit()
         return {"message": "Member removed successfully"}
+
+    @staticmethod
+    async def get_workspace_usage(db: AsyncSession, tenant_id: str) -> WorkspaceUsageResponse:
+        from app.modules.orders.models import Order
+        from app.modules.products.models import Product
+        from app.modules.ads.models import MetaAdAccount
+        from app.modules.couriers.models import CourierCredential
+        from app.modules.crm.models import SMSMessageLog
+
+        tenant = await WorkspaceService.get_workspace(db, tenant_id)
+        limits = resolve_tenant_limits(tenant)
+        month_start = datetime.utcnow().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+        orders_this_month = int(
+            (
+                await db.execute(
+                    select(func.count(Order.id)).where(
+                        Order.tenant_id == tenant_id, Order.order_date >= month_start
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        total_orders = int(
+            (
+                await db.execute(select(func.count(Order.id)).where(Order.tenant_id == tenant_id))
+            ).scalar()
+            or 0
+        )
+        team_members_count = int(
+            (
+                await db.execute(
+                    select(func.count(Membership.id)).where(Membership.tenant_id == tenant_id)
+                )
+            ).scalar()
+            or 0
+        )
+        products_count = int(
+            (
+                await db.execute(
+                    select(func.count(Product.id)).where(Product.tenant_id == tenant_id)
+                )
+            ).scalar()
+            or 0
+        )
+        active_meta_accounts = int(
+            (
+                await db.execute(
+                    select(func.count(MetaAdAccount.id)).where(
+                        MetaAdAccount.tenant_id == tenant_id, MetaAdAccount.is_active == True
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        active_couriers = int(
+            (
+                await db.execute(
+                    select(func.count(CourierCredential.id)).where(
+                        CourierCredential.tenant_id == tenant_id, CourierCredential.is_active == True
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        sms_sent_this_month = int(
+            (
+                await db.execute(
+                    select(func.coalesce(func.sum(SMSMessageLog.sms_count), 0)).where(
+                        SMSMessageLog.tenant_id == tenant_id, SMSMessageLog.sent_at >= month_start
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+
+        max_orders = max(1, int(limits.get("max_orders_per_month") or 250))
+        max_members = max(1, int(limits.get("max_team_members") or 2))
+
+        return WorkspaceUsageResponse(
+            tenant_id=tenant.id,
+            name=tenant.name,
+            slug=tenant.slug,
+            status=tenant.status or TenantStatus.ACTIVE.value,
+            plan_tier=tenant.plan_tier or PlanTier.FREE.value,
+            limits=limits,
+            usage=WorkspaceUsageCounters(
+                orders_this_month=orders_this_month,
+                total_orders=total_orders,
+                team_members_count=team_members_count,
+                products_count=products_count,
+                active_meta_accounts=active_meta_accounts,
+                active_couriers=active_couriers,
+                sms_sent_this_month=sms_sent_this_month,
+            ),
+            orders_usage_percent=round(min(100.0, (orders_this_month / max_orders) * 100.0), 1),
+            members_usage_percent=round(min(100.0, (team_members_count / max_members) * 100.0), 1),
+        )

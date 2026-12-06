@@ -10,6 +10,7 @@ from app.core.dependencies import (
     TenantContext,
 )
 from app.modules.workspaces.models import UserRole
+from app.modules.workspaces.quotas import require_feature
 from app.modules.couriers.models import CourierProvider
 from app.modules.couriers.schemas import (
     CourierCredentialCreate,
@@ -113,6 +114,7 @@ async def dispatch_order(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
     ),
+    _feature: TenantContext = Depends(require_feature("courier_sync_enabled", "Courier Dispatch & Sync")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -135,6 +137,7 @@ async def book_shipment_alias(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
     ),
+    _feature: TenantContext = Depends(require_feature("courier_sync_enabled", "Courier Dispatch & Sync")),
     db: AsyncSession = Depends(get_db),
 ):
     return await CourierService.dispatch_order(
@@ -152,6 +155,7 @@ async def bulk_dispatch_orders(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
     ),
+    _feature: TenantContext = Depends(require_feature("courier_sync_enabled", "Courier Dispatch & Sync")),
     db: AsyncSession = Depends(get_db),
 ):
     """Dispatches up to 500 confirmed orders in a single batch."""

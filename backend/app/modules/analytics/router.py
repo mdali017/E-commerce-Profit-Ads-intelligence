@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import get_current_tenant
+from app.core.dependencies import get_current_tenant, TenantContext
+from app.modules.workspaces.quotas import require_feature
 from app.modules.analytics.schemas import (
     ExecutiveOverviewResponse,
     BleedingCampaignSummary,
@@ -76,6 +77,7 @@ async def dismiss_alert(
 async def generate_ai_briefing(
     request: AIBriefingGenerateRequest,
     tenant_id: str = Depends(get_current_tenant),
+    _feature: TenantContext = Depends(require_feature("ai_briefing_enabled", "AI Business Analyst")),
     db: AsyncSession = Depends(get_db),
 ):
     """

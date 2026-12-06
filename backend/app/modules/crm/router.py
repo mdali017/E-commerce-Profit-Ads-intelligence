@@ -3,7 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import get_current_tenant
+from app.core.dependencies import get_current_tenant, TenantContext
+from app.modules.workspaces.quotas import require_feature
 from app.modules.crm.schemas import (
     CustomerResponse,
     CustomerDetailResponse,
@@ -84,6 +85,7 @@ async def get_crm_kpis(
 async def configure_sms_gateway(
     request_in: ConfigureSMSGatewayRequest,
     tenant_id: str = Depends(get_current_tenant),
+    _feature: TenantContext = Depends(require_feature("sms_enabled", "SMS Automation")),
     db: AsyncSession = Depends(get_db),
 ):
     """Configures local Bangladeshi SMS Gateway credentials (Elitbuzz, Greenweb, SSL Wireless, or Simulated)."""
@@ -107,6 +109,7 @@ async def get_sms_gateway(
 async def create_automation_rule(
     rule_in: AutomationRuleCreate,
     tenant_id: str = Depends(get_current_tenant),
+    _feature: TenantContext = Depends(require_feature("sms_enabled", "SMS Automation")),
     db: AsyncSession = Depends(get_db),
 ):
     """Creates a new automated messaging rule triggered by order events."""
@@ -130,6 +133,7 @@ async def list_automation_rules(
 async def send_test_sms(
     request_in: TestSendSMSRequest,
     tenant_id: str = Depends(get_current_tenant),
+    _feature: TenantContext = Depends(require_feature("sms_enabled", "SMS Automation")),
     db: AsyncSession = Depends(get_db),
 ):
     """Dispatches an instant test SMS to any Bangladeshi mobile number."""

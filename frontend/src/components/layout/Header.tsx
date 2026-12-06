@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, ChevronDown, Bell, LogOut, Check, ShieldCheck } from "lucide-react";
+import { Building2, ChevronDown, Bell, LogOut, Check, ShieldCheck, Settings } from "lucide-react";
 import { authStorage, UserProfile } from "@/lib/auth";
 import { apiClient } from "@/lib/api";
 
@@ -122,17 +122,32 @@ export function Header() {
                   onClick={() => handleSelectWorkspace(ws.id)}
                   className="w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-3.5 h-3.5 text-emerald-500" />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Building2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
                       {ws.name}
                     </span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 uppercase font-semibold shrink-0">
+                      {ws.role}
+                    </span>
                   </div>
                   {ws.id === activeTenantId && (
-                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   )}
                 </button>
               ))
+            )}
+            {!authStorage.isImpersonating() && (
+              <div className="mt-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <Link
+                  href="/settings/workspace"
+                  onClick={() => setIsDropdownOpen(false)}
+                  className="w-full px-3 py-2 text-left text-xs text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 flex items-center gap-2 font-semibold transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>Workspace & Team Settings</span>
+                </Link>
+              </div>
             )}
           </div>
         )}

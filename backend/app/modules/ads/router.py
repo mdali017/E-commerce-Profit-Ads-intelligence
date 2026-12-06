@@ -9,6 +9,7 @@ from app.core.dependencies import (
     TenantContext,
 )
 from app.modules.workspaces.models import UserRole
+from app.modules.workspaces.quotas import require_feature
 from app.modules.ads.schemas import (
     ConnectAdAccountRequest,
     MetaAdAccountResponse,
@@ -32,6 +33,7 @@ async def connect_ad_account(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
     ),
+    _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -62,6 +64,7 @@ async def sync_daily_insights(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
     ),
+    _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
     db: AsyncSession = Depends(get_db),
 ):
     """Fetches latest spend, impressions, clicks, and Pixel conversion metrics from Meta."""

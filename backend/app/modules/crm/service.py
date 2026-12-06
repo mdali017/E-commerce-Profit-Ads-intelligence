@@ -29,6 +29,7 @@ from app.modules.crm.schemas import (
 from app.modules.crm.sms_connector import get_sms_connector, BaseSMSConnector
 from app.modules.orders.models import Order, OrderStatus
 from app.modules.workspaces.models import Tenant
+from app.modules.workspaces.quotas import is_feature_enabled
 from app.core.redis import get_cache, set_cache, delete_cache
 
 
@@ -435,6 +436,8 @@ class CRMService:
         tenant_stmt = select(Tenant).where(Tenant.id == tenant_id)
         t_res = await db.execute(tenant_stmt)
         tenant = t_res.scalar_one_or_none()
+        if tenant and not is_feature_enabled(tenant, "sms_enabled"):
+            return []
         shop_name = tenant.name if tenant else "Our Store"
 
         # Find customer profile

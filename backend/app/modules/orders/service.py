@@ -24,6 +24,7 @@ from app.modules.orders.schemas import (
     OrderKPIStats,
 )
 from app.modules.products.models import Product, ProductVariant
+from app.modules.workspaces.quotas import enforce_monthly_order_quota
 from app.core.redis import get_cache, set_cache, delete_cache
 
 
@@ -81,6 +82,9 @@ class OrderService:
             existing_ext_order = existing_ext.scalars().first()
             if existing_ext_order:
                 return await OrderService.get_order_detail(db, tenant_id, existing_ext_order.id)
+
+        # 1b. Enforce monthly order quota for the tenant's plan (after idempotency check)
+        await enforce_monthly_order_quota(db, tenant_id)
 
         # 2. Generate sequential Order Number
         order_number = await OrderService.generate_order_number(db, tenant_id)

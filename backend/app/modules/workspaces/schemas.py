@@ -81,3 +81,25 @@ class WorkspaceSwitchResponse(BaseModel):
     active_tenant: WorkspaceResponse
     role: UserRole
     available_workspaces: List[MembershipResponse]
+
+
+class WorkspaceUsageCounters(BaseModel):
+    orders_this_month: int = 0
+    total_orders: int = 0
+    team_members_count: int = 0
+    products_count: int = 0
+    active_meta_accounts: int = 0
+    active_couriers: int = 0
+    sms_sent_this_month: int = 0
+
+
+class WorkspaceUsageResponse(BaseModel):
+    tenant_id: str
+    name: str
+    slug: str
+    status: str
+    plan_tier: str
+    limits: Dict[str, Any]
+    usage: WorkspaceUsageCounters
+    orders_usage_percent: float = 0.0
+    members_usage_percent: float = 0.0

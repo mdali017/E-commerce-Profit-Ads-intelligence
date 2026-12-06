@@ -110,15 +110,29 @@ export default function SettingsPage() {
 
       {/* Existing Workspace Modules */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="p-5 border border-slate-200 dark:border-slate-800 rounded-2xl bg-white dark:bg-slate-900/50 space-y-2">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100">
-            <ShieldCheck className="w-4 h-4 text-indigo-500" />
-            Multi-Tenancy & RBAC
+        <Link
+          href="/settings/workspace"
+          className="group p-5 border border-emerald-200 dark:border-emerald-500/30 hover:border-emerald-400 dark:hover:border-emerald-400 rounded-2xl bg-white dark:bg-slate-900/50 space-y-2 transition-all flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                Workspace, Team & Plan
+              </div>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                RBAC & Quotas
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Manage team members, assign RBAC roles, edit currency/date basis, and track plan limits.
+            </p>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Workspace role permissions and tenant isolation configured in Unit 1.
-          </p>
-        </div>
+          <div className="pt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
+            <span>Manage Workspace & Team</span>
+            <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+          </div>
+        </Link>
 
         <Link
           href="/ads"

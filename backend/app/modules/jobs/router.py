@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import AsyncSessionLocal
 from app.core.dependencies import get_tenant_context, require_roles, TenantContext
 from app.modules.workspaces.models import UserRole
+from app.modules.workspaces.quotas import require_feature
 from app.core.queue import job_manager, TaskStatus
 from app.modules.couriers.polling import poll_active_shipments
 from app.modules.couriers.tasks import refresh_expiring_pathao_tokens
@@ -86,11 +87,12 @@ async def trigger_courier_sync(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
     ),
+    _feature: TenantContext = Depends(require_feature("courier_sync_enabled", "Courier Dispatch & Sync")),
 ):
     """Enqueues async courier tracking polling; returns immediately with 202 Accepted."""
     job_id = await job_manager.create_job(
         job_type="courier_polling",
-        metadata={"tenant_id": context.tenant_id, "triggered_by": context.user_id},
+        metadata={"tenant_id": context.tenant_id, "triggered_by": context.user.id},
     )
     asyncio.create_task(run_courier_polling_job(job_id, context.tenant_id))
     return {
@@ -109,11 +111,12 @@ async def trigger_ads_insights(
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
     ),
+    _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
 ):
     """Enqueues async Meta Marketing API sync; returns immediately with 202 Accepted."""
     job_id = await job_manager.create_job(
         job_type="meta_insights_sync",
-        metadata={"tenant_id": context.tenant_id, "triggered_by": context.user_id},
+        metadata={"tenant_id": context.tenant_id, "triggered_by": context.user.id},
     )
     asyncio.create_task(run_meta_insights_job(job_id, context.tenant_id))
     return {
@@ -136,7 +139,7 @@ async def trigger_cogs_backfill(
     """Enqueues async COGS backfill matching; returns immediately with 202 Accepted."""
     job_id = await job_manager.create_job(
         job_type="cogs_retroactive_backfill",
-        metadata={"tenant_id": context.tenant_id, "triggered_by": context.user_id},
+        metadata={"tenant_id": context.tenant_id, "triggered_by": context.user.id},
     )
     asyncio.create_task(run_cogs_backfill_job(job_id, context.tenant_id))
     return {

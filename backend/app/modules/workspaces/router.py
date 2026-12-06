@@ -14,6 +14,7 @@ from app.modules.workspaces.schemas import (
     WorkspaceMemberInvite,
     WorkspaceMemberUpdate,
     WorkspaceMemberDetail,
+    WorkspaceUsageResponse,
 )
 from app.modules.workspaces.service import WorkspaceService
 
@@ -67,6 +68,21 @@ async def get_workspace_details(
     return await WorkspaceService.get_workspace(db, tenant_id)
 
 
+@router.get("/{tenant_id}/usage", response_model=WorkspaceUsageResponse)
+async def get_workspace_usage_and_plan(
+    tenant_id: str,
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieve active workspace plan tier, feature entitlements, and current quota usage."""
+    if context.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Header X-Tenant-ID must match the path tenant_id",
+        )
+    return await WorkspaceService.get_workspace_usage(db, tenant_id)
+
+
 @router.patch("/{tenant_id}", response_model=WorkspaceResponse)
 async def update_workspace_settings(
     tenant_id: str,
@@ -115,6 +131,11 @@ async def add_workspace_member(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Header X-Tenant-ID must match the path tenant_id",
         )
+    if invite_in.role == UserRole.OWNER and context.role != UserRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a workspace Owner can assign the Owner role.",
+        )
     return await WorkspaceService.add_or_invite_member(db, tenant_id, invite_in)
 
 
@@ -134,6 +155,11 @@ async def update_member_role(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Header X-Tenant-ID must match the path tenant_id",
+        )
+    if update_in.role == UserRole.OWNER and context.role != UserRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a workspace Owner can promote a member to Owner.",
         )
     return await WorkspaceService.update_member_role(
         db, tenant_id, membership_id, update_in, context.user
