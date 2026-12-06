@@ -8,6 +8,7 @@ import {
   Layers,
   ShieldCheck,
   Truck,
+  UserCog,
   Wallet,
 } from "lucide-react";
 
@@ -109,7 +110,7 @@ export default function SettingsPage() {
       </div>
 
       {/* Existing Workspace Modules */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Link
           href="/settings/workspace"
           className="group p-5 border border-emerald-200 dark:border-emerald-500/30 hover:border-emerald-400 dark:hover:border-emerald-400 rounded-2xl bg-white dark:bg-slate-900/50 space-y-2 transition-all flex flex-col justify-between"
@@ -130,6 +131,30 @@ export default function SettingsPage() {
           </div>
           <div className="pt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center justify-between">
             <span>Manage Workspace & Team</span>
+            <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+          </div>
+        </Link>
+
+        <Link
+          href="/settings/account"
+          className="group p-5 border border-indigo-200 dark:border-indigo-500/30 hover:border-indigo-400 dark:hover:border-indigo-400 rounded-2xl bg-white dark:bg-slate-900/50 space-y-2 transition-all flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                <UserCog className="w-4 h-4 text-indigo-500" />
+                Profile & Account Security
+              </div>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                Security
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Update your name, contact phone number, and rotate your account login password.
+            </p>
+          </div>
+          <div className="pt-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-between">
+            <span>Manage Profile & Password</span>
             <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
           </div>
         </Link>

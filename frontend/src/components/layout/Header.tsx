@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, ChevronDown, Bell, LogOut, Check, ShieldCheck, Settings } from "lucide-react";
+import { Building2, ChevronDown, Bell, LogOut, Check, ShieldCheck, Settings, UserCog } from "lucide-react";
 import { authStorage, UserProfile } from "@/lib/auth";
 import { apiClient } from "@/lib/api";
 
@@ -23,8 +23,9 @@ export function Header() {
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
   useEffect(() => {
-    const currentUser = authStorage.getUser();
-    setUser(currentUser);
+    const syncUser = () => setUser(authStorage.getUser());
+    syncUser();
+    window.addEventListener("profitpulse-user-updated", syncUser);
 
     const tenantId = authStorage.getActiveTenantId();
     setActiveTenantId(tenantId);
@@ -61,6 +62,10 @@ export function Header() {
           // Fallback if not yet logged in or backend offline
         });
     }
+
+    return () => {
+      window.removeEventListener("profitpulse-user-updated", syncUser);
+    };
   }, []);
 
   const handleSelectWorkspace = (id: string) => {
@@ -204,6 +209,16 @@ export function Header() {
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Super Admin Console</span>
+                </Link>
+              )}
+              {!authStorage.isImpersonating() && (
+                <Link
+                  href="/settings/account"
+                  onClick={() => setIsUserMenuOpen(false)}
+                  className="w-full px-3.5 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center gap-2 transition-colors font-medium border-b border-slate-100 dark:border-slate-800"
+                >
+                  <UserCog className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>Profile &amp; Security</span>
                 </Link>
               )}
               <button

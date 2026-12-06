@@ -33,6 +33,17 @@ class Settings(BaseSettings):
     INITIAL_SUPERUSER_PASSWORD: Optional[str] = None
     INITIAL_SUPERUSER_NAME: str = "Platform Super Admin"
 
+    # Frontend & Email / Password Recovery
+    FRONTEND_URL: str = "http://localhost:3000"
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 30
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USER: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    SMTP_FROM_EMAIL: str = "noreply@profitpulse.app"
+    SMTP_USE_TLS: bool = True
+    RESEND_API_KEY: Optional[str] = None
+
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",

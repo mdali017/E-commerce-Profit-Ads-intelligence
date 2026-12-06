@@ -5,6 +5,7 @@ export interface UserProfile {
   phone_number?: string | null;
   is_active: boolean;
   is_superuser: boolean;
+  created_at?: string;
 }
 
 export interface ImpersonationMeta {
@@ -66,6 +67,7 @@ export const authStorage = {
   setUser(user: UserProfile) {
     if (typeof window === "undefined") return;
     localStorage.setItem(USER_KEY, JSON.stringify(user));
+    window.dispatchEvent(new Event("profitpulse-user-updated"));
   },
 
   getActiveTenantId(): string | null {
