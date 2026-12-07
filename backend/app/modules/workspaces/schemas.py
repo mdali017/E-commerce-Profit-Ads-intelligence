@@ -103,3 +103,27 @@ class WorkspaceUsageResponse(BaseModel):
     usage: WorkspaceUsageCounters
     orders_usage_percent: float = 0.0
     members_usage_percent: float = 0.0
+
+
+class ConnectedIntegrationItem(BaseModel):
+    id: str
+    category: str  # store | meta_ads | courier | sms
+    provider: str
+    name: str
+    detail: Optional[str] = None
+    status: str = "connected"
+    connected_at: Optional[datetime] = None
+    manage_href: str
+
+
+class WorkspaceIntegrationsResponse(BaseModel):
+    tenant_id: str
+    total_connected: int
+    items: List[ConnectedIntegrationItem]
+
+
+class IntegrationDisconnectResponse(BaseModel):
+    success: bool = True
+    category: str
+    id: str
+    message: str

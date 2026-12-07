@@ -193,3 +193,18 @@ class OrderKPIStats(BaseModel):
     delivery_rate_percent: float
     return_rate_percent: float
 
+
+class WebhookVerifyRequest(BaseModel):
+    platform: str = Field(default="woocommerce", max_length=30)
+
+
+class WebhookVerifyResponse(BaseModel):
+    verified: bool
+    platform: str
+    status: str  # connected | pending
+    source_host: Optional[str] = None
+    last_event_type: Optional[str] = None
+    verified_at: Optional[datetime] = None
+    reconnect_token: Optional[str] = None
+    message: str
+

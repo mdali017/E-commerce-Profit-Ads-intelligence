@@ -19,6 +19,9 @@ from app.modules.workspaces.schemas import (
     WorkspaceMemberDetail,
     WorkspaceUsageCounters,
     WorkspaceUsageResponse,
+    ConnectedIntegrationItem,
+    WorkspaceIntegrationsResponse,
+    IntegrationDisconnectResponse,
 )
 from app.modules.auth.models import User
 
@@ -328,4 +331,302 @@ class WorkspaceService:
             ),
             orders_usage_percent=round(min(100.0, (orders_this_month / max_orders) * 100.0), 1),
             members_usage_percent=round(min(100.0, (team_members_count / max_members) * 100.0), 1),
+        )
+
+    @staticmethod
+    async def list_integrations(
+        db: AsyncSession, tenant_id: str
+    ) -> WorkspaceIntegrationsResponse:
+        from sqlalchemy import and_, or_
+        from app.modules.orders.models import Order, OrderSource, StoreWebhookConnection
+        from app.modules.ads.models import MetaAdAccount
+        from app.modules.couriers.models import CourierCredential
+        from app.modules.crm.models import SMSGatewayCredential
+
+        items: List[ConnectedIntegrationItem] = []
+
+        # 1. Website / Store Webhooks
+        platform_labels = {
+            "woocommerce": "WooCommerce Store",
+            "shopify": "Shopify Store",
+            "wix": "Wix Store",
+            "custom": "Custom Website Webhook",
+        }
+        wh_res = await db.execute(
+            select(StoreWebhookConnection).where(StoreWebhookConnection.tenant_id == tenant_id)
+        )
+        wh_rows = wh_res.scalars().all()
+        recorded_platforms = {r.platform.lower() for r in wh_rows}
+
+        for conn in wh_rows:
+            if conn.status != "verified":
+                continue
+            pkey = conn.platform.lower()
+            items.append(
+                ConnectedIntegrationItem(
+                    id=conn.id,
+                    category="store",
+                    provider=pkey,
+                    name=platform_labels.get(pkey, f"{pkey.title()} Store"),
+                    detail=conn.source_host or f"Live webhook ({conn.last_event_type})",
+                    status="connected",
+                    connected_at=conn.verified_at or conn.created_at,
+                    manage_href="/orders",
+                )
+            )
+
+        # Surface legacy store integrations that received real orders before webhook tracking existed
+        source_to_platform = {
+            OrderSource.WOOCOMMERCE.value: "woocommerce",
+            OrderSource.SHOPIFY.value: "shopify",
+            OrderSource.WIX.value: "wix",
+            OrderSource.CUSTOM_WEBHOOK.value: "custom",
+        }
+        sample_emails = (
+            "rahim.customer@gmail.com",
+            "tanvir.test@shopify.com",
+            "shakib.custom@example.com",
+        )
+        src_res = await db.execute(
+            select(Order.source, func.max(Order.created_at))
+            .where(
+                and_(
+                    Order.tenant_id == tenant_id,
+                    Order.source.in_(list(source_to_platform.keys())),
+                    or_(Order.customer_email.is_(None), Order.customer_email.notin_(sample_emails)),
+                )
+            )
+            .group_by(Order.source)
+        )
+        for src_val, last_dt in src_res.all():
+            pkey = source_to_platform.get(src_val)
+            if pkey and pkey not in recorded_platforms:
+                items.append(
+                    ConnectedIntegrationItem(
+                        id=f"legacy:{pkey}",
+                        category="store",
+                        provider=pkey,
+                        name=platform_labels.get(pkey, f"{pkey.title()} Store"),
+                        detail="Verified live order ingestion",
+                        status="connected",
+                        connected_at=last_dt,
+                        manage_href="/orders",
+                    )
+                )
+
+        # 2. Meta Ads Accounts
+        ads_res = await db.execute(
+            select(MetaAdAccount).where(
+                and_(MetaAdAccount.tenant_id == tenant_id, MetaAdAccount.is_active == True)
+            )
+        )
+        for acc in ads_res.scalars().all():
+            items.append(
+                ConnectedIntegrationItem(
+                    id=acc.id,
+                    category="meta_ads",
+                    provider="meta_ads",
+                    name=acc.name or f"Meta Ad Account ({acc.account_id})",
+                    detail=f"Account ID: {acc.account_id} • {acc.currency}",
+                    status="connected",
+                    connected_at=acc.last_synced_at or acc.created_at,
+                    manage_href="/ads",
+                )
+            )
+
+        # 3. Courier APIs (Steadfast / Pathao / eCourier)
+        cour_res = await db.execute(
+            select(CourierCredential).where(
+                and_(CourierCredential.tenant_id == tenant_id, CourierCredential.is_active == True)
+            )
+        )
+        for cred in cour_res.scalars().all():
+            prov = cred.provider.value if hasattr(cred.provider, "value") else str(cred.provider)
+            mode_tag = "Sandbox" if cred.is_sandbox else "Live"
+            items.append(
+                ConnectedIntegrationItem(
+                    id=cred.id,
+                    category="courier",
+                    provider=prov.lower(),
+                    name=f"{prov.title()} Courier API",
+                    detail=f"{mode_tag} credentials" + (" • Default" if cred.is_default else ""),
+                    status="connected",
+                    connected_at=cred.updated_at or cred.created_at,
+                    manage_href="/settings/couriers",
+                )
+            )
+
+        # 4. SMS Gateway (exclude auto-provisioned dev simulated default)
+        sms_res = await db.execute(
+            select(SMSGatewayCredential).where(
+                and_(
+                    SMSGatewayCredential.tenant_id == tenant_id,
+                    SMSGatewayCredential.is_active == True,
+                    SMSGatewayCredential.provider != "simulated",
+                )
+            )
+        )
+        for sms in sms_res.scalars().all():
+            items.append(
+                ConnectedIntegrationItem(
+                    id=sms.id,
+                    category="sms",
+                    provider=sms.provider.lower(),
+                    name=f"{sms.provider.replace('_', ' ').title()} SMS Gateway",
+                    detail=f"Sender ID: {sms.sender_id}",
+                    status="connected",
+                    connected_at=sms.updated_at or sms.created_at,
+                    manage_href="/crm",
+                )
+            )
+
+        return WorkspaceIntegrationsResponse(
+            tenant_id=tenant_id,
+            total_connected=len(items),
+            items=items,
+        )
+
+    @staticmethod
+    async def disconnect_integration(
+        db: AsyncSession,
+        tenant_id: str,
+        category: str,
+        item_id: str,
+    ) -> IntegrationDisconnectResponse:
+        from sqlalchemy import and_
+        from app.core.redis import delete_cache_prefix
+        from app.modules.orders.models import StoreWebhookConnection
+        from app.modules.ads.models import MetaAdAccount
+        from app.modules.couriers.models import CourierCredential
+        from app.modules.crm.models import SMSGatewayCredential
+
+        cat = (category or "").lower().strip()
+        label = ""
+        store_labels = {
+            "woocommerce": "WooCommerce Store",
+            "shopify": "Shopify Store",
+            "wix": "Wix Store",
+            "custom": "Custom Website Webhook",
+        }
+
+        if cat == "store":
+            if item_id.startswith("legacy:"):
+                platform = item_id.split(":", 1)[1].lower().strip()
+                res = await db.execute(
+                    select(StoreWebhookConnection).where(
+                        and_(
+                            StoreWebhookConnection.tenant_id == tenant_id,
+                            StoreWebhookConnection.platform == platform,
+                        )
+                    )
+                )
+                conn = res.scalars().first()
+                now = datetime.utcnow()
+                if conn:
+                    conn.status = "disconnected"
+                    conn.source_host = None
+                    conn.webhook_id = None
+                else:
+                    db.add(
+                        StoreWebhookConnection(
+                            tenant_id=tenant_id,
+                            platform=platform,
+                            status="disconnected",
+                            last_event_type="disconnected",
+                            last_ping_at=now,
+                            verified_at=now,
+                        )
+                    )
+                label = store_labels.get(platform, f"{platform.title()} Store")
+            else:
+                res = await db.execute(
+                    select(StoreWebhookConnection).where(
+                        and_(
+                            StoreWebhookConnection.tenant_id == tenant_id,
+                            StoreWebhookConnection.id == item_id,
+                        )
+                    )
+                )
+                conn = res.scalars().first()
+                if not conn:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Store integration not found.",
+                    )
+                conn.status = "disconnected"
+                conn.source_host = None
+                conn.webhook_id = None
+                label = store_labels.get(conn.platform.lower(), f"{conn.platform.title()} Store")
+
+        elif cat == "meta_ads":
+            res = await db.execute(
+                select(MetaAdAccount).where(
+                    and_(
+                        MetaAdAccount.tenant_id == tenant_id,
+                        MetaAdAccount.id == item_id,
+                    )
+                )
+            )
+            acc = res.scalars().first()
+            if not acc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Meta Ad Account not found.",
+                )
+            acc.is_active = False
+            acc.is_primary = False
+            acc.access_token = ""
+            label = acc.name or f"Meta Ad Account ({acc.account_id})"
+
+        elif cat == "courier":
+            res = await db.execute(
+                select(CourierCredential).where(
+                    and_(
+                        CourierCredential.tenant_id == tenant_id,
+                        CourierCredential.id == item_id,
+                    )
+                )
+            )
+            cred = res.scalars().first()
+            if not cred:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Courier credential not found.",
+                )
+            prov = cred.provider.value if hasattr(cred.provider, "value") else str(cred.provider)
+            label = f"{prov.title()} Courier API"
+            await db.delete(cred)
+
+        elif cat == "sms":
+            res = await db.execute(
+                select(SMSGatewayCredential).where(
+                    and_(
+                        SMSGatewayCredential.tenant_id == tenant_id,
+                        SMSGatewayCredential.id == item_id,
+                    )
+                )
+            )
+            sms = res.scalars().first()
+            if not sms:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="SMS Gateway credential not found.",
+                )
+            label = f"{sms.provider.replace('_', ' ').title()} SMS Gateway"
+            await db.delete(sms)
+
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported integration category '{category}'.",
+            )
+
+        await db.commit()
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+
+        return IntegrationDisconnectResponse(
+            success=True,
+            category=cat,
+            id=item_id,
+            message=f"Disconnected {label} from this workspace.",
         )

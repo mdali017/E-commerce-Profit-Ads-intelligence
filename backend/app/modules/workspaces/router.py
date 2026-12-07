@@ -15,6 +15,8 @@ from app.modules.workspaces.schemas import (
     WorkspaceMemberUpdate,
     WorkspaceMemberDetail,
     WorkspaceUsageResponse,
+    WorkspaceIntegrationsResponse,
+    IntegrationDisconnectResponse,
 )
 from app.modules.workspaces.service import WorkspaceService
 
@@ -182,3 +184,38 @@ async def remove_workspace_member(
     return await WorkspaceService.remove_member(
         db, tenant_id, membership_id, context.user
     )
+
+
+@router.get("/{tenant_id}/integrations", response_model=WorkspaceIntegrationsResponse)
+async def list_workspace_integrations(
+    tenant_id: str,
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all active connected stores, Meta ad accounts, couriers, and SMS gateways for this workspace."""
+    if context.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Header X-Tenant-ID must match the path tenant_id",
+        )
+    return await WorkspaceService.list_integrations(db, tenant_id)
+
+
+@router.delete(
+    "/{tenant_id}/integrations/{category}/{item_id}",
+    response_model=IntegrationDisconnectResponse,
+)
+async def disconnect_workspace_integration(
+    tenant_id: str,
+    category: str,
+    item_id: str,
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Disconnect an active store webhook, Meta ad account, courier API, or SMS gateway from this workspace."""
+    if context.tenant_id != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Header X-Tenant-ID must match the path tenant_id",
+        )
+    return await WorkspaceService.disconnect_integration(db, tenant_id, category, item_id)

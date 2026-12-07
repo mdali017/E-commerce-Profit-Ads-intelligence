@@ -1,16 +1,21 @@
+import json
 from datetime import datetime
 from typing import List, Optional
+from urllib.parse import parse_qs, urlparse
 from fastapi import APIRouter, Depends, Query, Header, Request, HTTPException, status
 from fastapi.responses import JSONResponse
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.redis import delete_cache_prefix
 from app.core.dependencies import (
     get_tenant_context,
     require_roles,
     TenantContext,
 )
-from app.modules.workspaces.models import UserRole
+from app.modules.workspaces.models import Tenant, UserRole
+from app.modules.orders.models import Order, OrderSource, StoreWebhookConnection
 from app.modules.orders.schemas import (
     OrderCreate,
     OrderUpdate,
@@ -18,6 +23,8 @@ from app.modules.orders.schemas import (
     OrderResponse,
     OrderDetailResponse,
     OrderKPIStats,
+    WebhookVerifyRequest,
+    WebhookVerifyResponse,
 )
 from app.modules.orders.service import OrderService
 from app.modules.orders.woocommerce import WooCommerceConnector
@@ -29,6 +36,209 @@ from app.modules.orders.connectors import (
 from app.modules.orders.sync import OrderSyncQueueService
 
 router = APIRouter(prefix="/orders", tags=["Orders & Ingestion"])
+
+_SAMPLE_CUSTOMER_EMAILS = (
+    "rahim.customer@gmail.com",
+    "tanvir.test@shopify.com",
+    "shakib.custom@example.com",
+)
+
+
+def _extract_webhook_source(request: Request) -> Optional[str]:
+    candidates = [
+        request.headers.get("x-wc-webhook-source"),
+        request.headers.get("x-shopify-shop-domain"),
+        request.headers.get("origin"),
+        request.headers.get("referer"),
+    ]
+    for raw in candidates:
+        if not raw or not raw.strip():
+            continue
+        cleaned = raw.strip().rstrip("/")
+        if cleaned.startswith(("http://", "https://")):
+            parsed = urlparse(cleaned)
+            if parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}"
+        return cleaned
+    return None
+
+
+def _extract_webhook_id(request: Request, body_str: str = "") -> Optional[str]:
+    wid = request.query_params.get("webhook_id") or request.headers.get("x-wc-webhook-id")
+    if wid:
+        return str(wid)[:100]
+    if body_str and "webhook_id=" in body_str:
+        parsed = parse_qs(body_str)
+        if parsed.get("webhook_id"):
+            return str(parsed["webhook_id"][0])[:100]
+    return None
+
+
+async def _record_webhook_connection(
+    db: AsyncSession,
+    tenant_id: Optional[str],
+    platform: str,
+    event_type: str,
+    request: Request,
+    body_str: str = "",
+) -> None:
+    if not tenant_id:
+        return
+    t_res = await db.execute(select(Tenant.id).where(Tenant.id == tenant_id))
+    if not t_res.scalar():
+        return
+
+    now = datetime.utcnow()
+    source_host = _extract_webhook_source(request)
+    webhook_id = _extract_webhook_id(request, body_str)
+    platform_clean = platform.lower().strip()
+
+    existing_res = await db.execute(
+        select(StoreWebhookConnection).where(
+            and_(
+                StoreWebhookConnection.tenant_id == tenant_id,
+                StoreWebhookConnection.platform == platform_clean,
+            )
+        )
+    )
+    conn = existing_res.scalars().first()
+    if conn:
+        conn.status = "verified"
+        conn.last_event_type = event_type
+        conn.last_ping_at = now
+        conn.verified_at = now
+        if source_host:
+            conn.source_host = source_host
+        if webhook_id:
+            conn.webhook_id = webhook_id
+    else:
+        conn = StoreWebhookConnection(
+            tenant_id=tenant_id,
+            platform=platform_clean,
+            status="verified",
+            source_host=source_host,
+            webhook_id=webhook_id,
+            last_event_type=event_type,
+            last_ping_at=now,
+            verified_at=now,
+        )
+        db.add(conn)
+
+    await db.commit()
+    await delete_cache_prefix(f"overview:{tenant_id}:")
+
+
+async def _verify_store_connection(
+    db: AsyncSession, tenant_id: str, platform: str
+) -> WebhookVerifyResponse:
+    platform_clean = (platform or "woocommerce").lower().strip()
+    platform_candidates = (
+        ["wix", "custom"] if platform_clean == "wix" else [platform_clean]
+    )
+
+    conn_res = await db.execute(
+        select(StoreWebhookConnection).where(
+            and_(
+                StoreWebhookConnection.tenant_id == tenant_id,
+                StoreWebhookConnection.platform.in_(platform_candidates),
+            )
+        )
+    )
+    conns = conn_res.scalars().all()
+    verified_conn = next((c for c in conns if c.status == "verified"), None)
+    if verified_conn:
+        host_note = f" from {verified_conn.source_host}" if verified_conn.source_host else ""
+        return WebhookVerifyResponse(
+            verified=True,
+            platform=platform_clean,
+            status="connected",
+            source_host=verified_conn.source_host,
+            last_event_type=verified_conn.last_event_type,
+            verified_at=verified_conn.verified_at,
+            message=(
+                f"Website connected successfully! Real-time webhook handshake verified{host_note}."
+            ),
+        )
+
+    # If the user explicitly disconnected this store platform, do not auto-reconnect from historical orders
+    disconnected_conn = next((c for c in conns if c.status == "disconnected"), None)
+    if disconnected_conn:
+        reconnect_ts = int((disconnected_conn.updated_at or datetime.utcnow()).timestamp())
+        reconnect_token = str(reconnect_ts)
+        if platform_clean == "woocommerce":
+            msg = (
+                "এই স্টোরটি পূর্বে ডিসকানেক্ট করা হয়েছিল। WooCommerce একই URL-এ আবার Save চাপলে নতুন পিং পাঠায় না — "
+                "পুনরায় কানেক্ট করতে উপরের আপডেটেড Webhook URL কপি করে পেস্ট করে Save দিন, অথবা Status একবার Paused -> Save -> Active -> Save দিয়ে Verify চাপুন।"
+            )
+        else:
+            msg = (
+                "এই স্টোরটি পূর্বে ডিসকানেক্ট করা হয়েছিল। পুনরায় কানেক্ট করতে উপরের আপডেটেড Webhook URL ব্যবহার করে একটি নতুন পিং বা টেস্ট অর্ডার পাঠিয়ে Verify চাপুন।"
+            )
+        return WebhookVerifyResponse(
+            verified=False,
+            platform=platform_clean,
+            status="pending",
+            reconnect_token=reconnect_token,
+            message=msg,
+        )
+
+    source_map = {
+        "woocommerce": [OrderSource.WOOCOMMERCE.value],
+        "shopify": [OrderSource.SHOPIFY.value],
+        "wix": [OrderSource.WIX.value, OrderSource.CUSTOM_WEBHOOK.value],
+        "custom": [OrderSource.CUSTOM_WEBHOOK.value, OrderSource.API.value],
+    }
+    target_sources = source_map.get(platform_clean, [OrderSource.WOOCOMMERCE.value])
+    real_order_res = await db.execute(
+        select(Order)
+        .where(
+            and_(
+                Order.tenant_id == tenant_id,
+                Order.source.in_(target_sources),
+                or_(
+                    Order.customer_email.is_(None),
+                    Order.customer_email.notin_(_SAMPLE_CUSTOMER_EMAILS),
+                ),
+            )
+        )
+        .limit(1)
+    )
+    real_order = real_order_res.scalars().first()
+    if real_order:
+        now = datetime.utcnow()
+        new_conn = StoreWebhookConnection(
+            tenant_id=tenant_id,
+            platform=platform_clean,
+            status="verified",
+            last_event_type="order",
+            last_ping_at=now,
+            verified_at=now,
+        )
+        db.add(new_conn)
+        await db.commit()
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+        return WebhookVerifyResponse(
+            verified=True,
+            platform=platform_clean,
+            status="connected",
+            last_event_type="order",
+            verified_at=now,
+            message="Website connected successfully! Verified live order ingestion from your store.",
+        )
+
+    platform_hint = (
+        "WooCommerce -> Settings -> Advanced -> Webhooks-এ গিয়ে 'Save webhook' বাটনে একবার ক্লিক করে"
+        if platform_clean == "woocommerce"
+        else "আপনার সাইট থেকে একটি টেস্ট পিং বা অর্ডার পাঠিয়ে"
+    )
+    return WebhookVerifyResponse(
+        verified=False,
+        platform=platform_clean,
+        status="pending",
+        message=(
+            f"Webhook listener সক্রিয় আছে, তবে এখনো ওয়েবসাইট থেকে পিং আসেনি। অনুগ্রহ করে {platform_hint} পুনরায় Verify বাটনে ক্লিক করুন।"
+        ),
+    )
 
 
 @router.post(
@@ -49,6 +259,21 @@ async def backfill_order_cogs(
         db=db, tenant_id=context.tenant_id
     )
 
+
+
+async def _resolve_webhook_tenant_id(
+    db: AsyncSession,
+    tenant_id: Optional[str],
+    x_tenant_id: Optional[str],
+    allow_fallback: bool = True,
+) -> Optional[str]:
+    effective = tenant_id or x_tenant_id
+    if effective:
+        return effective
+    if allow_fallback:
+        t_res = await db.execute(select(Tenant.id).limit(1))
+        return t_res.scalars().first()
+    return None
 
 
 @router.api_route(
@@ -75,19 +300,12 @@ async def woocommerce_webhook(
             content={"status": "active", "message": "WooCommerce Webhook Listener Active"},
         )
 
-    # Read raw body safely
     raw_body = await request.body()
-    body_str = ""
-    try:
-        body_str = raw_body.decode("utf-8", errors="ignore")
-    except Exception:
-        pass
+    body_str = raw_body.decode("utf-8", errors="ignore") if raw_body else ""
 
-    # Check for WooCommerce ping / handshake triggers across headers, body, or query
     x_wc_topic = (request.headers.get("x-wc-webhook-topic") or "").lower()
     x_wc_event = (request.headers.get("x-wc-webhook-event") or "").lower()
     x_wc_resource = (request.headers.get("x-wc-webhook-resource") or "").lower()
-    user_agent = (request.headers.get("user-agent") or "").lower()
 
     is_ping = (
         "delivery" in x_wc_topic
@@ -98,44 +316,47 @@ async def woocommerce_webhook(
         or "webhook_id" in request.query_params
     )
 
+    explicit_tenant_id = tenant_id or x_tenant_id
+
     if is_ping:
+        await _record_webhook_connection(
+            db, explicit_tenant_id, "woocommerce", "ping", request, body_str
+        )
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={"status": "active", "message": "WooCommerce webhook handshake verified"},
         )
 
-    # Attempt to parse JSON payload
-    import json
     try:
         payload = json.loads(body_str) if body_str else {}
     except Exception:
         payload = {}
 
-    # If payload is empty or not an actual order (missing line_items and id)
     if not payload or ("id" not in payload and "line_items" not in payload):
+        await _record_webhook_connection(
+            db, explicit_tenant_id, "woocommerce", "ping", request, body_str
+        )
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={"status": "active", "message": "WooCommerce ping or probe acknowledged"},
         )
 
-    effective_tenant_id = tenant_id or x_tenant_id
-    if not effective_tenant_id:
-        from app.modules.workspaces.models import Tenant
-        from sqlalchemy.future import select
-        t_res = await db.execute(select(Tenant.id).limit(1))
-        effective_tenant_id = t_res.scalars().first()
-
+    effective_tenant_id = await _resolve_webhook_tenant_id(db, tenant_id, x_tenant_id)
     if not effective_tenant_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="tenant_id query parameter or X-Tenant-ID header is required for WooCommerce webhook.",
         )
 
-    return await WooCommerceConnector.ingest_webhook_order(
+    order_res = await WooCommerceConnector.ingest_webhook_order(
         db=db,
         tenant_id=effective_tenant_id,
         payload=payload,
     )
+    await _record_webhook_connection(
+        db, effective_tenant_id, "woocommerce", "order", request, body_str
+    )
+    return order_res
 
 
 @router.api_route(
@@ -159,13 +380,8 @@ async def custom_store_webhook(
             content={"status": "active", "message": "Custom Store Webhook Listener Active"},
         )
 
-    effective_tenant_id = tenant_id or x_tenant_id
-    if not effective_tenant_id:
-        from app.modules.workspaces.models import Tenant
-        from sqlalchemy.future import select
-        t_res = await db.execute(select(Tenant.id).limit(1))
-        effective_tenant_id = t_res.scalars().first()
-
+    explicit_tenant_id = tenant_id or x_tenant_id
+    effective_tenant_id = await _resolve_webhook_tenant_id(db, tenant_id, x_tenant_id)
     if not effective_tenant_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -180,11 +396,20 @@ async def custom_store_webhook(
             detail="Invalid JSON payload.",
         )
 
-    return await UniversalCustomStoreConnector.ingest_custom_order(
+    if isinstance(payload, dict) and (payload.get("ping") is True or payload.get("event") == "webhook_test"):
+        await _record_webhook_connection(db, explicit_tenant_id, "custom", "ping", request)
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={"status": "active", "message": "Custom store webhook handshake verified"},
+        )
+
+    order_res = await UniversalCustomStoreConnector.ingest_custom_order(
         db=db,
         tenant_id=effective_tenant_id,
         payload=payload,
     )
+    await _record_webhook_connection(db, effective_tenant_id, "custom", "order", request)
+    return order_res
 
 
 @router.api_route(
@@ -208,39 +433,40 @@ async def shopify_webhook(
             content={"status": "active", "message": "Shopify Webhook Listener Active"},
         )
 
-    # Read body safely
     raw_body = await request.body()
-    import json
+    body_str = raw_body.decode("utf-8", errors="ignore") if raw_body else ""
     try:
-        payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        payload = json.loads(body_str) if body_str else {}
     except Exception:
         payload = {}
 
-    # Initial probe / ping acknowledgment
+    explicit_tenant_id = tenant_id or x_tenant_id
+
     if not payload or ("id" not in payload and "line_items" not in payload):
+        await _record_webhook_connection(
+            db, explicit_tenant_id, "shopify", "ping", request, body_str
+        )
         return JSONResponse(
             status_code=status.HTTP_200_OK,
             content={"status": "active", "message": "Shopify webhook probe verified"},
         )
 
-    effective_tenant_id = tenant_id or x_tenant_id
-    if not effective_tenant_id:
-        from app.modules.workspaces.models import Tenant
-        from sqlalchemy.future import select
-        t_res = await db.execute(select(Tenant.id).limit(1))
-        effective_tenant_id = t_res.scalars().first()
-
+    effective_tenant_id = await _resolve_webhook_tenant_id(db, tenant_id, x_tenant_id)
     if not effective_tenant_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="tenant_id query parameter or X-Tenant-ID header is required for Shopify webhook.",
         )
 
-    return await ShopifyConnector.ingest_webhook_order(
+    order_res = await ShopifyConnector.ingest_webhook_order(
         db=db,
         tenant_id=effective_tenant_id,
         payload=payload,
     )
+    await _record_webhook_connection(
+        db, effective_tenant_id, "shopify", "order", request, body_str
+    )
+    return order_res
 
 
 @router.post(
@@ -271,6 +497,34 @@ async def simulate_test_order(
         tenant_id=effective_tenant_id,
         platform=platform,
     )
+
+
+@router.get(
+    "/webhook/status",
+    response_model=WebhookVerifyResponse,
+    summary="Check Store Webhook Connection Status",
+)
+async def get_webhook_connection_status(
+    platform: str = Query("woocommerce"),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return current verified webhook handshake status for the active workspace."""
+    return await _verify_store_connection(db, context.tenant_id, platform)
+
+
+@router.post(
+    "/webhook/verify",
+    response_model=WebhookVerifyResponse,
+    summary="Verify Live Website Webhook Connection",
+)
+async def verify_webhook_connection(
+    payload: WebhookVerifyRequest,
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Verify whether the tenant's website has successfully connected via live webhook handshake or order."""
+    return await _verify_store_connection(db, context.tenant_id, payload.platform)
 
 
 @router.post(

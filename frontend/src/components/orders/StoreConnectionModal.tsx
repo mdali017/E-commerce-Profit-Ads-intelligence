@@ -1,23 +1,20 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { authStorage } from "@/lib/auth";
+import { ordersApi, WebhookVerifyResult } from "@/lib/orders";
 import {
   X,
   Copy,
   Check,
   Globe,
   RefreshCw,
-  Sparkles,
-  Send,
   CheckCircle2,
   AlertCircle,
   Code,
   Terminal,
   ShoppingBag,
   Layers,
-  ArrowRight,
-  ExternalLink,
 } from "lucide-react";
 
 export type StorePlatform = "woocommerce" | "custom" | "shopify" | "wix";
@@ -39,26 +36,74 @@ export function StoreConnectionModal({
   const [codeLang, setCodeLang] = useState<CodeLanguage>("javascript");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [tunnelUrl, setTunnelUrl] = useState("");
-  const [showTunnelInput, setShowTunnelInput] = useState(false);
-  const [sendingTestOrder, setSendingTestOrder] = useState(false);
-  const [testOrderResult, setTestOrderResult] = useState<any>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [verifyingConnection, setVerifyingConnection] = useState(false);
+  const [verifyResult, setVerifyResult] = useState<WebhookVerifyResult | null>(null);
+  const [reconnectToken, setReconnectToken] = useState<string | null>(null);
+
+  const tenantId = authStorage.getActiveTenantId() || "";
+  const backendBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+
+  const checkLiveStatus = async (platform: StorePlatform, showPending = false) => {
+    try {
+      const res = showPending
+        ? await ordersApi.verifyWebhook(platform)
+        : await ordersApi.getWebhookStatus(platform);
+
+      setReconnectToken(res.verified ? null : res.reconnect_token || null);
+      if (res.verified || showPending) {
+        setVerifyResult(res);
+      } else {
+        setVerifyResult(null);
+      }
+      if (res.verified && onConnected) {
+        onConnected();
+      }
+    } catch (err: any) {
+      if (showPending) {
+        setVerifyResult({
+          verified: false,
+          platform,
+          status: "error",
+          message: err.message || "Unable to verify website webhook connection.",
+        });
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    checkLiveStatus(selectedPlatform, false);
+    const onFocus = () => checkLiveStatus(selectedPlatform, false);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, selectedPlatform]);
 
   if (!isOpen) return null;
 
-  const tenantId = authStorage.getActiveTenantId() || "";
-  const defaultBackendBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
-  const backendBase = tunnelUrl.trim()
-    ? `${tunnelUrl.trim().replace(/\/$/, "")}/api/v1`
-    : defaultBackendBase;
+  const handleSelectPlatform = (platform: StorePlatform) => {
+    setSelectedPlatform(platform);
+    setVerifyResult(null);
+    setReconnectToken(null);
+  };
 
-  // Dedicated Webhook Endpoints
+  const handleVerifyConnection = async () => {
+    setVerifyingConnection(true);
+    await checkLiveStatus(selectedPlatform, true);
+    setVerifyingConnection(false);
+  };
+
+  // Dedicated Webhook Endpoints (append fresh nonce after disconnect so WooCommerce forces a new ping)
+  const queryParts: string[] = [];
+  if (tenantId) queryParts.push(`tenant_id=${tenantId}`);
+  if (reconnectToken) queryParts.push(`v=${reconnectToken}`);
+  const querySuffix = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
+
   const endpoints: Record<StorePlatform, string> = {
-    woocommerce: `${backendBase}/orders/webhook/woocommerce${tenantId ? `?tenant_id=${tenantId}` : ""}`,
-    custom: `${backendBase}/orders/webhook/custom${tenantId ? `?tenant_id=${tenantId}` : ""}`,
-    shopify: `${backendBase}/orders/webhook/shopify${tenantId ? `?tenant_id=${tenantId}` : ""}`,
-    wix: `${backendBase}/orders/webhook/custom${tenantId ? `?tenant_id=${tenantId}` : ""}`,
+    woocommerce: `${backendBase}/orders/webhook/woocommerce${querySuffix}`,
+    custom: `${backendBase}/orders/webhook/custom${querySuffix}`,
+    shopify: `${backendBase}/orders/webhook/shopify${querySuffix}`,
+    wix: `${backendBase}/orders/webhook/custom${querySuffix}`,
   };
 
   const activeWebhookUrl = endpoints[selectedPlatform];
@@ -73,42 +118,6 @@ export function StoreConnectionModal({
     navigator.clipboard.writeText(codeText);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2200);
-  };
-
-  const handleSendTestOrder = async () => {
-    setSendingTestOrder(true);
-    setErrorMessage(null);
-    setTestOrderResult(null);
-
-    try {
-      const simulateUrl = `${backendBase}/orders/webhook/test-sample?tenant_id=${tenantId}&platform=${selectedPlatform}`;
-      const res = await fetch(simulateUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(tenantId ? { "X-Tenant-ID": tenantId } : {}),
-        },
-      });
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail || `Request failed with HTTP status ${res.status}`);
-      }
-
-      const orderData = await res.json();
-      setTestOrderResult(orderData);
-      if (onConnected) {
-        onConnected();
-      }
-    } catch (err: any) {
-      if (err.message === "Failed to fetch" || err.name === "TypeError") {
-        setErrorMessage("❌ ব্যাকএন্ড সার্ভার (Port 8000) অফলাইনে আছে। টার্মিনালে uvicorn (Backend) চালু আছে কি না নিশ্চিত করুন।");
-      } else {
-        setErrorMessage(err.message || "Failed to send test order. Please try again.");
-      }
-    } finally {
-      setSendingTestOrder(false);
-    }
   };
 
   // Code Snippets for Custom Code Integration
@@ -280,11 +289,7 @@ def send_order_to_profitpulse(order_data):
             {/* WooCommerce */}
             <button
               type="button"
-              onClick={() => {
-                setSelectedPlatform("woocommerce");
-                setTestOrderResult(null);
-                setErrorMessage(null);
-              }}
+              onClick={() => handleSelectPlatform("woocommerce")}
               className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                 selectedPlatform === "woocommerce"
                   ? "border-purple-600 bg-purple-50/60 dark:bg-purple-950/40 text-purple-950 dark:text-purple-200 shadow-xs ring-2 ring-purple-600/20"
@@ -308,11 +313,7 @@ def send_order_to_profitpulse(order_data):
             {/* Custom Code */}
             <button
               type="button"
-              onClick={() => {
-                setSelectedPlatform("custom");
-                setTestOrderResult(null);
-                setErrorMessage(null);
-              }}
+              onClick={() => handleSelectPlatform("custom")}
               className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                 selectedPlatform === "custom"
                   ? "border-blue-600 bg-blue-50/60 dark:bg-blue-950/40 text-blue-950 dark:text-blue-200 shadow-xs ring-2 ring-blue-600/20"
@@ -336,11 +337,7 @@ def send_order_to_profitpulse(order_data):
             {/* Shopify */}
             <button
               type="button"
-              onClick={() => {
-                setSelectedPlatform("shopify");
-                setTestOrderResult(null);
-                setErrorMessage(null);
-              }}
+              onClick={() => handleSelectPlatform("shopify")}
               className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                 selectedPlatform === "shopify"
                   ? "border-emerald-600 bg-emerald-50/60 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 shadow-xs ring-2 ring-emerald-600/20"
@@ -364,11 +361,7 @@ def send_order_to_profitpulse(order_data):
             {/* Wix */}
             <button
               type="button"
-              onClick={() => {
-                setSelectedPlatform("wix");
-                setTestOrderResult(null);
-                setErrorMessage(null);
-              }}
+              onClick={() => handleSelectPlatform("wix")}
               className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                 selectedPlatform === "wix"
                   ? "border-amber-600 bg-amber-50/60 dark:bg-amber-950/40 text-amber-950 dark:text-amber-200 shadow-xs ring-2 ring-amber-600/20"
@@ -393,49 +386,6 @@ def send_order_to_profitpulse(order_data):
 
         {/* Dynamic Content Body based on Selected Platform */}
         <div className="p-6 space-y-5 max-h-[60vh] overflow-y-auto">
-          {/* Error Banner */}
-          {errorMessage && (
-            <div className="p-3.5 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 text-xs font-medium flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-              <span>{errorMessage}</span>
-            </div>
-          )}
-
-          {/* Test Order Success Result Banner */}
-          {testOrderResult && (
-            <div className="p-4 rounded-2xl border border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/50 space-y-2.5 animate-in slide-in-from-top duration-300">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center space-x-2">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                  <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                    ✅ টেস্ট অর্ডার সফলভাবে রিসিভ হয়েছে ও ডাটাবেসে সেভ হয়েছে!
-                  </span>
-                </div>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">
-                  Status: Connected
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
-                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/50">
-                  <p className="text-[10px] text-slate-500">Order Number</p>
-                  <p className="font-bold text-slate-900 dark:text-white font-mono">{testOrderResult.order_number}</p>
-                </div>
-                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/50">
-                  <p className="text-[10px] text-slate-500">Customer</p>
-                  <p className="font-bold text-slate-900 dark:text-white truncate">{testOrderResult.customer_name}</p>
-                </div>
-                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/50">
-                  <p className="text-[10px] text-slate-500">Total Revenue</p>
-                  <p className="font-bold text-emerald-600">৳{Number(testOrderResult.total_amount).toLocaleString()}</p>
-                </div>
-                <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/50">
-                  <p className="text-[10px] text-slate-500">Net Profit (লকড)</p>
-                  <p className="font-bold text-purple-600">৳{Number(testOrderResult.gross_profit || 0).toLocaleString()}</p>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Platform Step-by-Step Instructions */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4.5 bg-slate-50/50 dark:bg-slate-900/50 space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
@@ -522,8 +472,13 @@ def send_order_to_profitpulse(order_data):
 
             {/* Dedicated Delivery URL Copy Box */}
             <div className="pt-2">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
-                আপনার ডেডিকেটেড Webhook Delivery URL:
+              <label className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">
+                <span>আপনার ডেডিকেটেড Webhook Delivery URL:</span>
+                {reconnectToken && (
+                  <span className="normal-case text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
+                    Updated for Reconnect — Copy &amp; Paste
+                  </span>
+                )}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -549,31 +504,6 @@ def send_order_to_profitpulse(order_data):
                     </>
                   )}
                 </button>
-              </div>
-
-              {/* Public Tunnel / Live Domain helper for testing online WordPress sites */}
-              <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-slate-800/80">
-                <button
-                  type="button"
-                  onClick={() => setShowTunnelInput(!showTunnelInput)}
-                  className="text-[11px] font-semibold text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <span>🌐 অনলাইন/রিয়েল সাইট (TasteWP / Live WordPress) দিয়ে টেস্ট করছেন? পাবলিক টানেল সেট করুন</span>
-                </button>
-                {showTunnelInput && (
-                  <div className="mt-2 p-2.5 rounded-xl bg-purple-50/50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/50 space-y-1.5">
-                    <p className="text-[10px] text-slate-600 dark:text-slate-400">
-                      আপনার ngrok / localtunnel লিংকটি দিন (যেমন: <code className="text-purple-700 dark:text-purple-300 font-mono">https://xyz.ngrok-free.app</code> বা আপনার লাইভ ডোমেন):
-                    </p>
-                    <input
-                      type="url"
-                      placeholder="https://your-ngrok-or-domain.app"
-                      value={tunnelUrl}
-                      onChange={(e) => setTunnelUrl(e.target.value)}
-                      className="w-full text-xs font-mono px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-purple-300 dark:border-purple-800 text-slate-800 dark:text-slate-200 focus:outline-none"
-                    />
-                  </div>
-                )}
               </div>
             </div>
           </div>
@@ -619,60 +549,86 @@ def send_order_to_profitpulse(order_data):
               </div>
             </div>
           )}
-
-          {/* Interactive Simulation & 1-Click Verification Card */}
-          <div className="p-4.5 rounded-2xl bg-gradient-to-r from-purple-500/10 via-indigo-500/10 to-teal-500/10 border border-purple-500/30 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <Sparkles className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                <span className="text-xs font-bold text-slate-900 dark:text-white">
-                  ধাপ ৩: ১-ক্লিক লাইভ টেস্ট (ওয়েবসাইট ছাড়া সরাসরি ভেরিফাই করুন)
-                </span>
-              </div>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300">
-                Live Verification
-              </span>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              আপনার নির্বাচিত <strong className="text-slate-900 dark:text-white uppercase font-bold">{selectedPlatform}</strong> প্ল্যাটফর্মের একটি বাস্তবমুখী স্যাম্পল অর্ডার পাঠিয়ে সিস্টেমটি সরাসরি টেস্ট করুন। এতে সাথে সাথে আপনার ড্যাশবোর্ডে রিয়েল রেভিনিউ ও প্রফিট সিঙ্ক হবে।
-            </p>
-
-            <button
-              type="button"
-              onClick={handleSendTestOrder}
-              disabled={sendingTestOrder}
-              className="w-full py-2.5 px-3 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white flex items-center justify-center space-x-2 transition-all shadow-sm shadow-purple-500/25 disabled:opacity-50 cursor-pointer"
-            >
-              {sendingTestOrder ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Ingesting Realtime Test Order...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="w-3.5 h-3.5" />
-                  <span>
-                    Send Sample {selectedPlatform.toUpperCase()} Test Order (১-ক্লিক ভেরিফাই)
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
         </div>
 
+        {/* Live Webhook Verification Feedback Banner (always visible above footer) */}
+        {verifyResult && (
+          <div
+            className={`px-6 py-3 border-t flex items-start justify-between gap-3 animate-in fade-in duration-200 ${
+              verifyResult.verified
+                ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200"
+                : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200"
+            }`}
+          >
+            <div className="flex items-start gap-2.5 text-xs">
+              {verifyResult.verified ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <div className="font-bold">
+                  {verifyResult.verified
+                    ? "Website connected successfully!"
+                    : "Waiting for Website Handshake"}
+                </div>
+                <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                  {verifyResult.message}
+                </p>
+              </div>
+            </div>
+            {verifyResult.verified && verifyResult.source_host && (
+              <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/70 text-emerald-800 dark:text-emerald-200 shrink-0">
+                {verifyResult.source_host}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80">
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80">
           <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
             <span>Idempotency Protected — কোনো ডুপ্লিকেট অর্ডার ঢুকবে না।</span>
           </p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition-opacity cursor-pointer shadow-xs"
-          >
-            Done
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Close
+            </button>
+            {verifyResult?.verified ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Verified — Done</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleVerifyConnection}
+                disabled={verifyingConnection}
+                className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-60"
+              >
+                {verifyingConnection ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Verifying...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Verify Connection</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

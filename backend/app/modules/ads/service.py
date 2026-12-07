@@ -87,7 +87,12 @@ class AdsService:
     async def get_ad_accounts(
         cls, db: AsyncSession, tenant_id: str
     ) -> List[MetaAdAccount]:
-        stmt = select(MetaAdAccount).where(MetaAdAccount.tenant_id == tenant_id)
+        stmt = select(MetaAdAccount).where(
+            and_(
+                MetaAdAccount.tenant_id == tenant_id,
+                MetaAdAccount.is_active == True,
+            )
+        )
         res = await db.execute(stmt)
         return res.scalars().all()
 

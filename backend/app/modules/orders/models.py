@@ -208,3 +208,22 @@ class OrderAttribution(Base, TimestampMixin, TenantMixin):
 
     order = relationship("Order", back_populates="attribution")
 
+
+class StoreWebhookConnection(Base, TimestampMixin, TenantMixin):
+    """
+    Records verified real-time webhook handshakes or live order deliveries per store platform.
+    """
+    __tablename__ = "store_webhook_connections"
+    __table_args__ = (
+        Index("ix_store_webhook_tenant_platform", "tenant_id", "platform", unique=True),
+    )
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    platform = Column(String(30), nullable=False, index=True)  # woocommerce | shopify | custom | wix
+    status = Column(String(30), default="verified", nullable=False)
+    source_host = Column(String(255), nullable=True)
+    webhook_id = Column(String(100), nullable=True)
+    last_event_type = Column(String(30), default="ping", nullable=False)  # ping | order
+    last_ping_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    verified_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+

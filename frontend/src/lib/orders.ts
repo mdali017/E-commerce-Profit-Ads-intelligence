@@ -18,6 +18,17 @@ export interface OrderFilterParams {
   limit?: number;
 }
 
+export interface WebhookVerifyResult {
+  verified: boolean;
+  platform: string;
+  status: string;
+  source_host?: string | null;
+  last_event_type?: string | null;
+  verified_at?: string | null;
+  reconnect_token?: string | null;
+  message: string;
+}
+
 export const ordersApi = {
   async getOrders(params: OrderFilterParams = {}): Promise<Order[]> {
     const query = new URLSearchParams();
@@ -85,6 +96,22 @@ export const ordersApi = {
   async deleteOrder(orderId: string): Promise<{ success: boolean; message: string }> {
     return apiClient<{ success: boolean; message: string }>(`/orders/${orderId}`, {
       method: "DELETE",
+      requiresTenant: true,
+    });
+  },
+
+  async getWebhookStatus(platform: string = "woocommerce"): Promise<WebhookVerifyResult> {
+    const qs = new URLSearchParams({ platform });
+    return apiClient<WebhookVerifyResult>(`/orders/webhook/status?${qs.toString()}`, {
+      method: "GET",
+      requiresTenant: true,
+    });
+  },
+
+  async verifyWebhook(platform: string = "woocommerce"): Promise<WebhookVerifyResult> {
+    return apiClient<WebhookVerifyResult>("/orders/webhook/verify", {
+      method: "POST",
+      body: JSON.stringify({ platform }),
       requiresTenant: true,
     });
   },

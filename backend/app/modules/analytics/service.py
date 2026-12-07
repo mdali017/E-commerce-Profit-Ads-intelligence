@@ -29,7 +29,7 @@ from app.modules.finance.service import FinanceService
 from app.modules.couriers.service import CourierService
 from app.modules.crm.service import CRMService
 from app.modules.ads.service import AdsService
-from app.modules.orders.models import Order, OrderStatus
+from app.modules.orders.models import Order, OrderStatus, StoreWebhookConnection
 from app.modules.ads.models import MetaAdAccount
 from app.modules.couriers.models import CourierCredential
 from app.modules.products.models import Product
@@ -315,7 +315,27 @@ class AnalyticsService:
         order_count_res = await db.execute(
             select(func.count(Order.id)).where(Order.tenant_id == tenant_id)
         )
-        store_connected = (order_count_res.scalar() or 0) > 0
+        webhook_verified_res = await db.execute(
+            select(func.count(StoreWebhookConnection.id)).where(
+                and_(
+                    StoreWebhookConnection.tenant_id == tenant_id,
+                    StoreWebhookConnection.status == "verified",
+                )
+            )
+        )
+        webhook_total_res = await db.execute(
+            select(func.count(StoreWebhookConnection.id)).where(
+                StoreWebhookConnection.tenant_id == tenant_id
+            )
+        )
+        verified_webhooks = webhook_verified_res.scalar() or 0
+        total_webhooks = webhook_total_res.scalar() or 0
+        if verified_webhooks > 0:
+            store_connected = True
+        elif total_webhooks > 0:
+            store_connected = False
+        else:
+            store_connected = (order_count_res.scalar() or 0) > 0
 
         prod_count_res = await db.execute(
             select(func.count(Product.id)).where(Product.tenant_id == tenant_id)

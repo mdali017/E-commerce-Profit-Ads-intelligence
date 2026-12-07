@@ -122,3 +122,20 @@ async def delete_cache(key: str) -> bool:
             logger.warning(f"Redis delete failed for {key}: {e}")
 
     return True
+
+
+async def delete_cache_prefix(prefix: str) -> bool:
+    """Evicts all cached keys starting with the given prefix across L1 RAM and L2 Redis."""
+    for key in [k for k in list(_in_memory_cache.keys()) if k.startswith(prefix)]:
+        _in_memory_cache.pop(key, None)
+
+    client = get_redis_client()
+    if client:
+        try:
+            matched_keys = await client.keys(f"{prefix}*")
+            if matched_keys:
+                await client.delete(*matched_keys)
+        except Exception as e:
+            logger.warning(f"Redis prefix delete failed for {prefix}: {e}")
+
+    return True

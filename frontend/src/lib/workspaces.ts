@@ -104,4 +104,42 @@ export const workspacesApi = {
       method: "DELETE",
       requiresTenant: true,
     }),
+
+  listIntegrations: (tenantId: string) =>
+    apiClient<WorkspaceIntegrationsResponse>(`/workspaces/${tenantId}/integrations`, {
+      requiresTenant: true,
+    }),
+
+  disconnectIntegration: (tenantId: string, category: string, itemId: string) =>
+    apiClient<IntegrationDisconnectResponse>(
+      `/workspaces/${tenantId}/integrations/${encodeURIComponent(category)}/${encodeURIComponent(itemId)}`,
+      {
+        method: "DELETE",
+        requiresTenant: true,
+      }
+    ),
 };
+
+export interface ConnectedIntegrationItem {
+  id: string;
+  category: "store" | "meta_ads" | "courier" | "sms" | string;
+  provider: string;
+  name: string;
+  detail?: string | null;
+  status: string;
+  connected_at?: string | null;
+  manage_href: string;
+}
+
+export interface WorkspaceIntegrationsResponse {
+  tenant_id: string;
+  total_connected: number;
+  items: ConnectedIntegrationItem[];
+}
+
+export interface IntegrationDisconnectResponse {
+  success: boolean;
+  category: string;
+  id: string;
+  message: string;
+}
