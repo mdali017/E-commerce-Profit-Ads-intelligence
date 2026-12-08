@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   XCircle,
   Eye,
+  Pencil,
   Trash2,
   ExternalLink,
   Clock,
@@ -20,6 +21,7 @@ interface OrderTableProps {
   orders: Order[];
   loading: boolean;
   onViewOrder: (order: Order) => void;
+  onEditOrder?: (order: Order) => void;
   onQuickConfirm: (orderId: string) => Promise<void>;
   onQuickCancel: (orderId: string) => Promise<void>;
   onDeleteOrder: (orderId: string) => Promise<void>;
@@ -33,6 +35,7 @@ export function OrderTable({
   orders,
   loading,
   onViewOrder,
+  onEditOrder,
   onQuickConfirm,
   onQuickCancel,
   onDeleteOrder,
@@ -342,6 +345,20 @@ export function OrderTable({
                           title="Cancel order"
                         >
                           <XCircle className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {/* Edit Order */}
+                      {onEditOrder && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditOrder(order);
+                          }}
+                          className="p-1 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors cursor-pointer"
+                          title="Edit Order"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
                       )}
 

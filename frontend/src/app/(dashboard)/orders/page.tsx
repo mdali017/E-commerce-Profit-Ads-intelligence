@@ -6,6 +6,7 @@ import {
   OrderDetail,
   OrderKPIStats,
   OrderCreateInput,
+  OrderUpdateInput,
   OrderStatus,
 } from "@/types";
 import { ordersApi } from "@/lib/orders";
@@ -59,6 +60,11 @@ export default function OrdersPage() {
   const [isWooModalOpen, setIsWooModalOpen] = useState(false);
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<OrderDetail | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [openDetailInEditMode, setOpenDetailInEditMode] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<{
+    type: "success" | "warning";
+    text: string;
+  } | null>(null);
   const [dispatchOrders, setDispatchOrders] = useState<Order[]>([]);
   const [isDispatchModalOpen, setIsDispatchModalOpen] = useState(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
@@ -162,7 +168,15 @@ export default function OrdersPage() {
 
   // Delete Order
   const handleDeleteOrder = async (orderId: string) => {
-    await ordersApi.deleteOrder(orderId);
+    const res = await ordersApi.deleteOrder(orderId, true);
+    if (res?.store_sync_message) {
+      setSyncNotice({
+        type: res.store_sync_status === "failed" ? "warning" : "success",
+        text: `${res.message} — ${res.store_sync_message}`,
+      });
+    } else if (res?.message) {
+      setSyncNotice({ type: "success", text: res.message });
+    }
     await loadData();
   };
 
@@ -170,10 +184,23 @@ export default function OrdersPage() {
   const handleViewOrder = async (order: Order) => {
     try {
       const detail = await ordersApi.getOrderDetail(order.id);
+      setOpenDetailInEditMode(false);
       setSelectedOrderDetail(detail);
       setIsDetailOpen(true);
     } catch (err: any) {
       alert(err?.message || "Failed to load order details");
+    }
+  };
+
+  // Open Order Drawer Directly in Edit Mode
+  const handleEditOrder = async (order: Order) => {
+    try {
+      const detail = await ordersApi.getOrderDetail(order.id);
+      setOpenDetailInEditMode(true);
+      setSelectedOrderDetail(detail);
+      setIsDetailOpen(true);
+    } catch (err: any) {
+      alert(err?.message || "Failed to load order details for editing");
     }
   };
 
@@ -185,7 +212,30 @@ export default function OrdersPage() {
   ) => {
     const updated = await ordersApi.updateOrderStatus(orderId, status, reason);
     setSelectedOrderDetail(updated);
+    if (updated.store_sync_message) {
+      setSyncNotice({
+        type: updated.store_sync_status === "failed" ? "warning" : "success",
+        text: updated.store_sync_message,
+      });
+    }
     await loadData();
+  };
+
+  // Full Order Edit from Drawer
+  const handleUpdateOrderFromDrawer = async (
+    orderId: string,
+    input: OrderUpdateInput
+  ): Promise<OrderDetail> => {
+    const updated = await ordersApi.updateOrder(orderId, input);
+    setSelectedOrderDetail(updated);
+    if (updated.store_sync_message) {
+      setSyncNotice({
+        type: updated.store_sync_status === "failed" ? "warning" : "success",
+        text: updated.store_sync_message,
+      });
+    }
+    await loadData();
+    return updated;
   };
 
   // Dispatch to Courier Modal handlers (Steadfast, Pathao, eCourier)
@@ -282,6 +332,29 @@ export default function OrdersPage() {
           </button>
         </div>
       </div>
+
+      {/* Sync / Action Notice */}
+      {syncNotice && (
+        <div
+          className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-xs ${
+            syncNotice.type === "success"
+              ? "bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+              : "bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{syncNotice.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            className="text-[11px] font-bold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Error Alert */}
       {error && (
@@ -401,6 +474,7 @@ export default function OrdersPage() {
         orders={orders}
         loading={loading && orders.length === 0}
         onViewOrder={handleViewOrder}
+        onEditOrder={handleEditOrder}
         onQuickConfirm={handleQuickConfirm}
         onQuickCancel={handleQuickCancel}
         onDeleteOrder={handleDeleteOrder}
@@ -418,15 +492,19 @@ export default function OrdersPage() {
         onSubmit={handleCreateOrder}
       />
 
-      {/* Order Detail Drawer (Day 12) */}
+      {/* Order Detail & Full Edit Drawer */}
       <OrderDetailDrawer
         order={selectedOrderDetail}
         isOpen={isDetailOpen}
+        initialEditMode={openDetailInEditMode}
         onClose={() => {
           setIsDetailOpen(false);
+          setOpenDetailInEditMode(false);
           setSelectedOrderDetail(null);
         }}
         onUpdateStatus={handleUpdateStatusFromDrawer}
+        onUpdateOrder={handleUpdateOrderFromDrawer}
+        onDeleteOrder={handleDeleteOrder}
         onOpenDispatch={(detail) => {
           setDispatchOrders([detail]);
           setIsDispatchModalOpen(true);

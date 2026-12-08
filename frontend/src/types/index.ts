@@ -161,6 +161,7 @@ export type OrderStatus =
   | "processing"
   | "in_courier"
   | "delivered"
+  | "on_hold"
   | "cancelled"
   | "returned";
 
@@ -170,9 +171,10 @@ export type PaymentMethod =
   | "nagad"
   | "bank_transfer"
   | "prepaid"
-  | "card";
+  | "card"
+  | "other";
 
-export type PaymentStatus = "pending" | "partially_paid" | "paid" | "refunded";
+export type PaymentStatus = "pending" | "partial" | "partially_paid" | "paid" | "refunded";
 
 export type AttributionConfidence =
   | "first_party_direct"
@@ -285,6 +287,8 @@ export interface OrderDetail extends Order {
   items: OrderItem[];
   status_history: OrderStatusHistory[];
   attribution?: OrderAttribution | null;
+  store_sync_status?: "synced" | "failed" | "skipped" | null;
+  store_sync_message?: string | null;
 }
 
 export interface OrderCreateInput {
@@ -314,10 +318,48 @@ export interface OrderUpdateInput {
   shipping_address?: string;
   shipping_city?: string | null;
   shipping_zone?: string | null;
+  customer_notes?: string | null;
+  internal_notes?: string | null;
   shipping_fee?: number;
   discount_amount?: number;
+  payment_method?: PaymentMethod;
   payment_status?: PaymentStatus;
-  internal_notes?: string | null;
+  status?: OrderStatus;
+  status_reason?: string | null;
+  items?: OrderItemCreateInput[];
+  sync_to_store?: boolean;
+}
+
+export interface OrderDeleteResult {
+  message: string;
+  store_sync_status?: string | null;
+  store_sync_message?: string | null;
+}
+
+export interface WooCommerceSyncConfig {
+  platform: string;
+  store_url?: string | null;
+  consumer_key_masked?: string | null;
+  has_consumer_key: boolean;
+  has_consumer_secret: boolean;
+  two_way_sync_enabled: boolean;
+  sync_delete_to_store: boolean;
+  configured: boolean;
+}
+
+export interface WooCommerceSyncConfigInput {
+  store_url: string;
+  consumer_key?: string;
+  consumer_secret?: string;
+  two_way_sync_enabled: boolean;
+  sync_delete_to_store: boolean;
+}
+
+export interface WooCommerceSyncTestResult {
+  success: boolean;
+  mode: string;
+  store_url?: string | null;
+  message: string;
 }
 
 export interface OrderKPIStats {

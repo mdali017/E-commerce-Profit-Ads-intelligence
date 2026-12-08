@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { authStorage } from "@/lib/auth";
 import { ordersApi, WebhookVerifyResult } from "@/lib/orders";
+import { WooCommerceSyncConfig } from "@/types";
 import {
   X,
   Copy,
@@ -15,6 +16,11 @@ import {
   Terminal,
   ShoppingBag,
   Layers,
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
+  PlugZap,
+  Save,
 } from "lucide-react";
 
 export type StorePlatform = "woocommerce" | "custom" | "shopify" | "wix";
@@ -39,6 +45,21 @@ export function StoreConnectionModal({
   const [verifyingConnection, setVerifyingConnection] = useState(false);
   const [verifyResult, setVerifyResult] = useState<WebhookVerifyResult | null>(null);
   const [reconnectToken, setReconnectToken] = useState<string | null>(null);
+
+  // Optional WooCommerce Two-Way Sync (REST API v3) state
+  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
+  const [syncConfig, setSyncConfig] = useState<WooCommerceSyncConfig | null>(null);
+  const [wcStoreUrl, setWcStoreUrl] = useState("");
+  const [wcConsumerKey, setWcConsumerKey] = useState("");
+  const [wcConsumerSecret, setWcConsumerSecret] = useState("");
+  const [wcTwoWayEnabled, setWcTwoWayEnabled] = useState(true);
+  const [wcSyncDelete, setWcSyncDelete] = useState(false);
+  const [testingWcApi, setTestingWcApi] = useState(false);
+  const [savingWcSync, setSavingWcSync] = useState(false);
+  const [wcSyncFeedback, setWcSyncFeedback] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const tenantId = authStorage.getActiveTenantId() || "";
   const backendBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
@@ -73,11 +94,30 @@ export function StoreConnectionModal({
   useEffect(() => {
     if (!isOpen) return;
     checkLiveStatus(selectedPlatform, false);
+    if (selectedPlatform === "woocommerce") {
+      ordersApi
+        .getWooCommerceSyncConfig()
+        .then((cfg) => {
+          setSyncConfig(cfg);
+          if (cfg.store_url) setWcStoreUrl(cfg.store_url);
+          if (cfg.consumer_key_masked) setWcConsumerKey(cfg.consumer_key_masked);
+          if (cfg.has_consumer_secret) setWcConsumerSecret("••••••••••••");
+          setWcTwoWayEnabled(cfg.configured ? cfg.two_way_sync_enabled : true);
+          setWcSyncDelete(Boolean(cfg.sync_delete_to_store));
+        })
+        .catch(() => {});
+    }
     const onFocus = () => checkLiveStatus(selectedPlatform, false);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, selectedPlatform]);
+
+  useEffect(() => {
+    if (verifyResult?.source_host && !wcStoreUrl) {
+      setWcStoreUrl(verifyResult.source_host);
+    }
+  }, [verifyResult?.source_host, wcStoreUrl]);
 
   if (!isOpen) return null;
 
@@ -91,6 +131,66 @@ export function StoreConnectionModal({
     setVerifyingConnection(true);
     await checkLiveStatus(selectedPlatform, true);
     setVerifyingConnection(false);
+  };
+
+  const handleTestWooCommerceApi = async () => {
+    setTestingWcApi(true);
+    setWcSyncFeedback(null);
+    try {
+      const res = await ordersApi.testWooCommerceSyncConnection({
+        store_url: wcStoreUrl.trim() || undefined,
+        consumer_key: wcConsumerKey.trim() || undefined,
+        consumer_secret: wcConsumerSecret.trim() || undefined,
+      });
+      setWcSyncFeedback({
+        type: res.success ? "success" : "error",
+        text: res.message,
+      });
+    } catch (err: any) {
+      setWcSyncFeedback({
+        type: "error",
+        text: err?.message || "WooCommerce REST API test failed.",
+      });
+    } finally {
+      setTestingWcApi(false);
+    }
+  };
+
+  const handleSaveWooCommerceSync = async () => {
+    if (!wcStoreUrl.trim()) {
+      setWcSyncFeedback({
+        type: "error",
+        text: "Please enter your WooCommerce Store URL (e.g. https://yourstore.com).",
+      });
+      return;
+    }
+    setSavingWcSync(true);
+    setWcSyncFeedback(null);
+    try {
+      const saved = await ordersApi.saveWooCommerceSyncConfig({
+        store_url: wcStoreUrl.trim(),
+        consumer_key: wcConsumerKey.trim() || undefined,
+        consumer_secret: wcConsumerSecret.trim() || undefined,
+        two_way_sync_enabled: wcTwoWayEnabled,
+        sync_delete_to_store: wcSyncDelete,
+      });
+      setSyncConfig(saved);
+      if (saved.consumer_key_masked) setWcConsumerKey(saved.consumer_key_masked);
+      if (saved.has_consumer_secret) setWcConsumerSecret("••••••••••••");
+      setWcSyncFeedback({
+        type: "success",
+        text: saved.two_way_sync_enabled
+          ? "Two-Way Sync saved & activated! ProfitPulse edits/status updates will now sync to WooCommerce."
+          : "WooCommerce sync settings saved (Two-Way Sync paused).",
+      });
+    } catch (err: any) {
+      setWcSyncFeedback({
+        type: "error",
+        text: err?.message || "Failed to save Two-Way Sync settings.",
+      });
+    } finally {
+      setSavingWcSync(false);
+    }
   };
 
   // Dedicated Webhook Endpoints (append fresh nonce after disconnect so WooCommerce forces a new ping)
@@ -507,6 +607,159 @@ def send_order_to_profitpulse(order_data):
               </div>
             </div>
           </div>
+
+          {/* Optional Two-Way Sync Panel (WooCommerce REST API v3) */}
+          {selectedPlatform === "woocommerce" && (
+            <div className="rounded-2xl border border-purple-200/80 dark:border-purple-900/60 bg-purple-50/40 dark:bg-purple-950/20 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setSyncPanelOpen((v) => !v)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-purple-50/80 dark:hover:bg-purple-950/35 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="w-7 h-7 rounded-xl bg-purple-100 dark:bg-purple-900/60 text-purple-700 dark:text-purple-300 flex items-center justify-center shrink-0">
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                  </span>
+                  <div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <span>Optional: Two-Way Sync (ProfitPulse ➔ WooCommerce)</span>
+                      {syncConfig?.configured && syncConfig?.two_way_sync_enabled ? (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">
+                          Active
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          Optional
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      ProfitPulse-এ অর্ডার Edit, Confirm, Deliver বা Delete করলে WordPress-এও অটো আপডেট হবে।
+                    </p>
+                  </div>
+                </div>
+                {syncPanelOpen ? (
+                  <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                )}
+              </button>
+
+              {syncPanelOpen && (
+                <div className="px-4 pb-4 pt-2 border-t border-purple-200/60 dark:border-purple-900/40 space-y-3 text-xs">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    WordPress Admin ➔ <strong>WooCommerce</strong> ➔ <strong>Settings</strong> ➔{" "}
+                    <strong>Advanced</strong> ➔ <strong>REST API</strong> ➔{" "}
+                    <strong>Add key</strong> (Permissions: <strong>Read/Write</strong>) থেকে Consumer Key ও Secret কপি করে নিচে দিন:
+                  </p>
+
+                  {wcSyncFeedback && (
+                    <div
+                      className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                        wcSyncFeedback.type === "success"
+                          ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                          : "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+                      }`}
+                    >
+                      {wcSyncFeedback.type === "success" ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      )}
+                      <span>{wcSyncFeedback.text}</span>
+                    </div>
+                  )}
+
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        WooCommerce Store URL *
+                      </label>
+                      <input
+                        type="text"
+                        value={wcStoreUrl}
+                        onChange={(e) => setWcStoreUrl(e.target.value)}
+                        placeholder="https://yourstore.com"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Consumer Key (ck_...) *
+                        </label>
+                        <input
+                          type="text"
+                          value={wcConsumerKey}
+                          onChange={(e) => setWcConsumerKey(e.target.value)}
+                          placeholder="ck_xxxxxxxxxxxxxxxx"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Consumer Secret (cs_...) *
+                        </label>
+                        <input
+                          type="password"
+                          value={wcConsumerSecret}
+                          onChange={(e) => setWcConsumerSecret(e.target.value)}
+                          placeholder="cs_xxxxxxxxxxxxxxxx"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wcTwoWayEnabled}
+                          onChange={(e) => setWcTwoWayEnabled(e.target.checked)}
+                          className="rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                        />
+                        <span>
+                          Enable Two-Way Sync (Push Status, Customer Edits &amp; Courier Delivery back to WooCommerce)
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wcSyncDelete}
+                          onChange={(e) => setWcSyncDelete(e.target.checked)}
+                          className="rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                        />
+                        <span>
+                          Move WooCommerce order to Trash when deleted from ProfitPulse
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={testingWcApi}
+                        onClick={handleTestWooCommerceApi}
+                        className="px-3 py-1.5 rounded-xl border border-purple-300 dark:border-purple-700 text-purple-700 dark:text-purple-300 hover:bg-purple-100/60 dark:hover:bg-purple-900/40 font-bold text-[11px] flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      >
+                        <PlugZap className="w-3.5 h-3.5" />
+                        {testingWcApi ? "Testing..." : "Test REST API"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingWcSync}
+                        onClick={handleSaveWooCommerceSync}
+                        className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-[11px] flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {savingWcSync ? "Saving..." : "Save Sync Settings"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Custom Code Language Snippets (Only for Custom Code) */}
           {selectedPlatform === "custom" && (

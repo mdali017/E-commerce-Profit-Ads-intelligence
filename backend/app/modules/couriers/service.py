@@ -921,16 +921,24 @@ class CourierService:
 
         await db.commit()
 
-        # Sync CRM profile metrics when order transitions to terminal state
+        # Sync CRM profile metrics & optional Two-Way Store Sync when order transitions
         if order and new_canonical in (
             ShipmentStatus.DELIVERED,
             ShipmentStatus.PARTIALLY_DELIVERED,
             ShipmentStatus.RETURNED,
+            ShipmentStatus.CANCELLED,
         ):
             try:
                 await CRMService.sync_customer_from_order(db, order.tenant_id, order)
             except Exception as e:
                 logger.warning(f"CRM post-delivery sync warning: {e}")
+            try:
+                from app.modules.orders.woocommerce import WooCommerceConnector
+                await WooCommerceConnector.push_order_update(
+                    db, order.tenant_id, order, reason=message
+                )
+            except Exception as e:
+                logger.warning(f"WooCommerce post-courier sync warning: {e}")
 
         return changed
 

@@ -11,6 +11,7 @@ from app.core.http import close_http_client
 from app.core.redis import ping_redis
 from app.modules.couriers.migrations import ensure_courier_schema
 from app.modules.couriers.tasks import courier_background_sync_loop
+from app.modules.orders.migrations import ensure_orders_schema
 from app.modules.superadmin.migrations import ensure_superadmin_schema
 
 # Import all module models so Base.metadata knows about them
@@ -48,6 +49,7 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
     await ensure_courier_schema(engine)
     await ensure_superadmin_schema(engine)
+    await ensure_orders_schema(engine)
 
     # Start periodic eCourier polling & Pathao token refresh loop
     sync_task = asyncio.create_task(courier_background_sync_loop())

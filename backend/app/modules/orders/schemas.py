@@ -133,10 +133,16 @@ class OrderUpdate(BaseModel):
     shipping_address: Optional[str] = None
     shipping_city: Optional[str] = None
     shipping_zone: Optional[str] = None
-    shipping_fee: Optional[Decimal] = None
-    discount_amount: Optional[Decimal] = None
-    payment_status: Optional[PaymentStatus] = None
+    customer_notes: Optional[str] = None
     internal_notes: Optional[str] = None
+    shipping_fee: Optional[Decimal] = Field(default=None, ge=0)
+    discount_amount: Optional[Decimal] = Field(default=None, ge=0)
+    payment_method: Optional[PaymentMethod] = None
+    payment_status: Optional[PaymentStatus] = None
+    status: Optional[OrderStatus] = None
+    status_reason: Optional[str] = None
+    items: Optional[List[OrderItemCreate]] = None
+    sync_to_store: bool = True
 
 
 class OrderResponse(OrderBase):
@@ -167,9 +173,17 @@ class OrderDetailResponse(OrderResponse):
     items: List[OrderItemResponse] = []
     status_history: List[OrderStatusHistoryResponse] = []
     attribution: Optional[OrderAttributionResponse] = None
+    store_sync_status: Optional[str] = None   # synced | failed | skipped | None
+    store_sync_message: Optional[str] = None
 
     class Config:
         from_attributes = True
+
+
+class OrderDeleteResponse(BaseModel):
+    message: str
+    store_sync_status: Optional[str] = None
+    store_sync_message: Optional[str] = None
 
 
 # ==========================================
@@ -206,5 +220,40 @@ class WebhookVerifyResponse(BaseModel):
     last_event_type: Optional[str] = None
     verified_at: Optional[datetime] = None
     reconnect_token: Optional[str] = None
+    message: str
+
+
+# ==========================================
+# WooCommerce Two-Way REST API Sync Schemas
+# ==========================================
+class WooCommerceSyncConfigUpsert(BaseModel):
+    store_url: str = Field(..., min_length=4, max_length=255)
+    consumer_key: Optional[str] = None
+    consumer_secret: Optional[str] = None
+    two_way_sync_enabled: bool = True
+    sync_delete_to_store: bool = False
+
+
+class WooCommerceSyncConfigResponse(BaseModel):
+    platform: str = "woocommerce"
+    store_url: Optional[str] = None
+    consumer_key_masked: Optional[str] = None
+    has_consumer_key: bool = False
+    has_consumer_secret: bool = False
+    two_way_sync_enabled: bool = False
+    sync_delete_to_store: bool = False
+    configured: bool = False
+
+
+class WooCommerceSyncTestRequest(BaseModel):
+    store_url: Optional[str] = None
+    consumer_key: Optional[str] = None
+    consumer_secret: Optional[str] = None
+
+
+class WooCommerceSyncTestResponse(BaseModel):
+    success: bool
+    mode: str  # live | mock
+    store_url: Optional[str] = None
     message: str
 

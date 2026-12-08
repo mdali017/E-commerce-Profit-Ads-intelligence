@@ -22,9 +22,14 @@ from app.modules.orders.schemas import (
     OrderStatusUpdate,
     OrderResponse,
     OrderDetailResponse,
+    OrderDeleteResponse,
     OrderKPIStats,
     WebhookVerifyRequest,
     WebhookVerifyResponse,
+    WooCommerceSyncConfigUpsert,
+    WooCommerceSyncConfigResponse,
+    WooCommerceSyncTestRequest,
+    WooCommerceSyncTestResponse,
 )
 from app.modules.orders.service import OrderService
 from app.modules.orders.woocommerce import WooCommerceConnector
@@ -527,6 +532,50 @@ async def verify_webhook_connection(
     return await _verify_store_connection(db, context.tenant_id, payload.platform)
 
 
+# ==========================================
+# Optional Two-Way Store Sync (WooCommerce REST API v3)
+# ==========================================
+@router.get(
+    "/store-sync/woocommerce",
+    response_model=WooCommerceSyncConfigResponse,
+    summary="Get WooCommerce Two-Way Sync Settings",
+)
+async def get_woocommerce_sync_config(
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns current WooCommerce REST API Two-Way Sync settings (keys masked)."""
+    return await WooCommerceConnector.get_sync_config(db, context.tenant_id)
+
+
+@router.post(
+    "/store-sync/woocommerce",
+    response_model=WooCommerceSyncConfigResponse,
+    summary="Save WooCommerce Two-Way Sync Settings",
+)
+async def save_woocommerce_sync_config(
+    payload: WooCommerceSyncConfigUpsert,
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Encrypts and saves WooCommerce REST API v3 credentials for optional Two-Way Sync."""
+    return await WooCommerceConnector.save_sync_config(db, context.tenant_id, payload)
+
+
+@router.post(
+    "/store-sync/woocommerce/test",
+    response_model=WooCommerceSyncTestResponse,
+    summary="Test WooCommerce REST API v3 Credentials",
+)
+async def test_woocommerce_sync_connection(
+    payload: WooCommerceSyncTestRequest,
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Tests connectivity and Read/Write auth against the merchant's WooCommerce REST API v3."""
+    return await WooCommerceConnector.test_rest_api_connection(db, context.tenant_id, payload)
+
+
 @router.post(
     "/",
     response_model=OrderDetailResponse,
@@ -635,7 +684,7 @@ async def update_order_status(
 @router.patch(
     "/{order_id}",
     response_model=OrderDetailResponse,
-    summary="Update Order Details",
+    summary="Update Order Details & Items",
 )
 async def update_order(
     order_id: str,
@@ -645,18 +694,24 @@ async def update_order(
     ),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update customer details, shipping fees, or notes."""
-    return await OrderService.update_order(db, context.tenant_id, order_id, update_in)
+    """Update customer details, shipping fees, discounts, payment, status, notes, or line items."""
+    return await OrderService.update_order(
+        db, context.tenant_id, order_id, update_in, user_id=context.user.id
+    )
 
 
 @router.delete(
     "/{order_id}",
+    response_model=OrderDeleteResponse,
     summary="Delete Order",
 )
 async def delete_order(
     order_id: str,
+    sync_to_store: bool = Query(True),
     context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete an order and its items. Requires OWNER or ADMIN role."""
-    return await OrderService.delete_order(db, context.tenant_id, order_id)
+    """Delete an order and its items (optionally moves WooCommerce order to Trash if Two-Way Delete Sync is enabled)."""
+    return await OrderService.delete_order(
+        db, context.tenant_id, order_id, sync_to_store=sync_to_store
+    )

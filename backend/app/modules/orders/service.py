@@ -25,10 +25,125 @@ from app.modules.orders.schemas import (
 )
 from app.modules.products.models import Product, ProductVariant
 from app.modules.workspaces.quotas import enforce_monthly_order_quota
-from app.core.redis import get_cache, set_cache, delete_cache
+from app.core.redis import get_cache, set_cache, delete_cache, delete_cache_prefix
 
 
 class OrderService:
+    @staticmethod
+    async def _resolve_order_items(
+        db: AsyncSession,
+        tenant_id: str,
+        items_in: list,
+    ) -> Tuple[List[OrderItem], Decimal, Decimal, Decimal, Decimal]:
+        """
+        Resolves line items against the workspace Product/Variant catalog for automatic
+        COGS/packaging/handling snapshots and computes exact financial totals.
+        """
+        subtotal = Decimal("0.00")
+        total_cogs = Decimal("0.00")
+        total_packaging = Decimal("0.00")
+        total_handling = Decimal("0.00")
+        db_items: List[OrderItem] = []
+
+        for item_in in items_in:
+            unit_price = item_in.unit_price
+            unit_cost = item_in.unit_cost_price
+            unit_pkg = item_in.unit_packaging_cost or Decimal("0.00")
+            unit_hnd = item_in.unit_handling_cost or Decimal("0.00")
+            matched_prod_id = item_in.product_id
+            matched_var_id = item_in.variant_id
+
+            if unit_cost is None:
+                if matched_var_id:
+                    v_res = await db.execute(
+                        select(ProductVariant).where(
+                            ProductVariant.id == matched_var_id,
+                            ProductVariant.tenant_id == tenant_id,
+                        )
+                    )
+                    v = v_res.scalars().first()
+                    if v and v.cost_price is not None:
+                        unit_cost = v.cost_price
+
+                if unit_cost is None and matched_prod_id:
+                    p_res = await db.execute(
+                        select(Product).where(
+                            Product.id == matched_prod_id,
+                            Product.tenant_id == tenant_id,
+                        )
+                    )
+                    p = p_res.scalars().first()
+                    if p:
+                        if p.cost_price is not None:
+                            unit_cost = p.cost_price
+                        if unit_pkg == Decimal("0.00") and p.packaging_cost is not None:
+                            unit_pkg = p.packaging_cost
+                        if unit_hnd == Decimal("0.00") and p.handling_cost is not None:
+                            unit_hnd = p.handling_cost
+
+                if unit_cost is None and item_in.sku:
+                    sku_clean = item_in.sku.strip()
+                    var_match = await db.execute(
+                        select(ProductVariant).where(
+                            ProductVariant.tenant_id == tenant_id,
+                            ProductVariant.sku == sku_clean,
+                        )
+                    )
+                    vm = var_match.scalars().first()
+                    if vm:
+                        matched_var_id = vm.id
+                        matched_prod_id = vm.product_id
+                        unit_cost = vm.cost_price
+                    else:
+                        prod_match = await db.execute(
+                            select(Product).where(
+                                Product.tenant_id == tenant_id,
+                                Product.sku == sku_clean,
+                            )
+                        )
+                        pm = prod_match.scalars().first()
+                        if pm:
+                            matched_prod_id = pm.id
+                            unit_cost = pm.cost_price
+                            if unit_pkg == Decimal("0.00"):
+                                unit_pkg = pm.packaging_cost
+                            if unit_hnd == Decimal("0.00"):
+                                unit_hnd = pm.handling_cost
+
+            qty = item_in.quantity
+            item_total_price = unit_price * qty
+            item_total_cost = (unit_cost * qty) if unit_cost is not None else Decimal("0.00")
+
+            subtotal += item_total_price
+            total_cogs += item_total_cost
+            total_packaging += unit_pkg * qty
+            total_handling += unit_hnd * qty
+
+            db_items.append(
+                OrderItem(
+                    tenant_id=tenant_id,
+                    product_id=matched_prod_id,
+                    variant_id=matched_var_id,
+                    product_name=item_in.product_name,
+                    variant_name=item_in.variant_name,
+                    sku=item_in.sku,
+                    quantity=qty,
+                    unit_price=unit_price,
+                    unit_cost_price=unit_cost,
+                    unit_packaging_cost=unit_pkg,
+                    unit_handling_cost=unit_hnd,
+                    total_price=item_total_price,
+                    total_cost=item_total_cost,
+                )
+            )
+
+        return db_items, subtotal, total_cogs, total_packaging, total_handling
+
+    @staticmethod
+    async def _invalidate_order_caches(tenant_id: str) -> None:
+        await delete_cache(f"orders:kpis:{tenant_id}")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+
     @staticmethod
     async def generate_order_number(db: AsyncSession, tenant_id: str) -> str:
         """
@@ -265,6 +380,7 @@ class OrderService:
             db.add(attribution)
 
         await db.commit()
+        await OrderService._invalidate_order_caches(tenant_id)
 
         # 9. Auto-sync Customer CRM profile
         try:
@@ -332,6 +448,7 @@ class OrderService:
                 order.payment_status = PaymentStatus.PAID.value
 
             await db.commit()
+            await OrderService._invalidate_order_caches(tenant_id)
             await db.refresh(order, ["items", "status_history", "attribution"])
             order.item_count = len(order.items) if order.items else 0
 
@@ -346,6 +463,18 @@ class OrderService:
             except Exception:
                 pass
 
+            # Optional Two-Way Store Sync (e.g. ProfitPulse -> WooCommerce)
+            try:
+                from app.modules.orders.woocommerce import WooCommerceConnector
+                sync_st, sync_msg = await WooCommerceConnector.push_order_update(
+                    db, tenant_id, order, reason=status_in.reason
+                )
+                order.store_sync_status = sync_st
+                order.store_sync_message = sync_msg
+            except Exception:
+                order.store_sync_status = None
+                order.store_sync_message = None
+
         return order
 
     @staticmethod
@@ -354,11 +483,16 @@ class OrderService:
         tenant_id: str,
         order_id: str,
         update_in: OrderUpdate,
+        user_id: Optional[str] = None,
     ) -> Order:
-        """Update customer details, shipping fees, or notes."""
+        """
+        Full Master OMS order editor: updates customer/shipping fields, payment method/status,
+        delivery fee, discount, notes, lifecycle status, and line items with live COGS & profit recalculation.
+        Optionally pushes edits back to WooCommerce when Two-Way Sync is enabled.
+        """
         order = await OrderService.get_order_detail(db, tenant_id, order_id)
 
-        # Update address & customer fields
+        # 1. Update address, customer, & notes fields
         for field in [
             "customer_name",
             "customer_phone",
@@ -366,30 +500,112 @@ class OrderService:
             "shipping_address",
             "shipping_city",
             "shipping_zone",
+            "customer_notes",
             "internal_notes",
         ]:
             val = getattr(update_in, field)
             if val is not None:
-                setattr(order, field, val)
+                setattr(order, field, val.strip() if isinstance(val, str) else val)
 
-        if update_in.payment_status:
+        if update_in.payment_method is not None:
+            order.payment_method = update_in.payment_method.value
+        if update_in.payment_status is not None:
             order.payment_status = update_in.payment_status.value
 
-        # Recalculate financial totals if fee or discount changed
-        if update_in.shipping_fee is not None or update_in.discount_amount is not None:
-            if update_in.shipping_fee is not None:
-                order.shipping_fee = update_in.shipping_fee
-            if update_in.discount_amount is not None:
-                order.discount_amount = update_in.discount_amount
+        # 2. Optional lifecycle status change with audit history
+        status_changed = False
+        if update_in.status is not None and update_in.status.value != order.status:
+            new_status_val = update_in.status.value
+            db.add(
+                OrderStatusHistory(
+                    tenant_id=tenant_id,
+                    order_id=order.id,
+                    from_status=order.status,
+                    to_status=new_status_val,
+                    changed_by_user_id=user_id,
+                    reason=update_in.status_reason or f"Updated via order editor to {new_status_val}",
+                )
+            )
+            order.status = new_status_val
+            status_changed = True
+            if (
+                new_status_val == OrderStatus.DELIVERED.value
+                and order.payment_method == "cod"
+                and order.payment_status == PaymentStatus.PENDING.value
+            ):
+                order.payment_status = PaymentStatus.PAID.value
 
-            order.total_amount = order.subtotal - order.discount_amount + order.shipping_fee
+        # 3. Optional full line items replacement (add/edit/remove items + re-snapshot COGS)
+        recalc_totals = False
+        if update_in.items is not None:
+            if len(update_in.items) == 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="An order must contain at least one line item.",
+                )
+            new_items, subtotal, total_cogs, total_pkg, total_hnd = await OrderService._resolve_order_items(
+                db, tenant_id, update_in.items
+            )
+            # Clear existing items (cascade="all, delete-orphan" deletes removed rows)
+            order.items.clear()
+            await db.flush()
+            for item in new_items:
+                item.order_id = order.id
+                order.items.append(item)
+
+            order.subtotal = subtotal
+            order.total_cogs = total_cogs
+            order.total_packaging_cost = total_pkg
+            order.total_handling_cost = total_hnd
+            recalc_totals = True
+
+        # 4. Recalculate financial totals if items, fee, or discount changed
+        if update_in.shipping_fee is not None:
+            order.shipping_fee = update_in.shipping_fee
+            recalc_totals = True
+        if update_in.discount_amount is not None:
+            order.discount_amount = update_in.discount_amount
+            recalc_totals = True
+
+        if recalc_totals:
+            order.total_amount = max(
+                Decimal("0.00"),
+                order.subtotal - order.discount_amount + order.shipping_fee,
+            )
             order.gross_profit = order.total_amount - (
                 order.total_cogs + order.total_packaging_cost + order.total_handling_cost
             )
 
         await db.commit()
+        await OrderService._invalidate_order_caches(tenant_id)
         await db.refresh(order, ["items", "status_history", "attribution"])
         order.item_count = len(order.items) if order.items else 0
+
+        # 5. Sync CRM profile
+        try:
+            from app.modules.crm.service import CRMService
+            await CRMService.sync_customer_from_order(db, tenant_id, order)
+        except Exception:
+            pass
+
+        # 6. Optional Two-Way Store Sync (ProfitPulse -> WooCommerce)
+        if update_in.sync_to_store:
+            try:
+                from app.modules.orders.woocommerce import WooCommerceConnector
+                sync_reason = (
+                    update_in.status_reason
+                    if status_changed and update_in.status_reason
+                    else "Order updated from ProfitPulse dashboard"
+                )
+                sync_st, sync_msg = await WooCommerceConnector.push_order_update(
+                    db, tenant_id, order, reason=sync_reason
+                )
+                order.store_sync_status = sync_st
+                order.store_sync_message = sync_msg
+            except Exception:
+                order.store_sync_status = None
+                order.store_sync_message = None
+
         return order
 
     @staticmethod
@@ -531,10 +747,36 @@ class OrderService:
         return kpis
 
     @staticmethod
-    async def delete_order(db: AsyncSession, tenant_id: str, order_id: str) -> dict:
-        """Deletes order. Cascades items, status history, and attribution."""
+    async def delete_order(
+        db: AsyncSession,
+        tenant_id: str,
+        order_id: str,
+        sync_to_store: bool = True,
+    ) -> dict:
+        """
+        Deletes order locally (cascades items, status history, attribution) and
+        optionally moves the matching WooCommerce order to Trash if Two-Way Delete Sync is enabled.
+        """
         order = await OrderService.get_order_detail(db, tenant_id, order_id)
+        order_number = order.order_number
+
+        sync_st: Optional[str] = None
+        sync_msg: Optional[str] = None
+        if sync_to_store:
+            try:
+                from app.modules.orders.woocommerce import WooCommerceConnector
+                sync_st, sync_msg = await WooCommerceConnector.push_order_delete(
+                    db, tenant_id, order
+                )
+            except Exception:
+                sync_st, sync_msg = None, None
+
         await db.delete(order)
         await db.commit()
-        return {"message": f"Order #{order.order_number} deleted successfully"}
+        await OrderService._invalidate_order_caches(tenant_id)
+        return {
+            "message": f"Order #{order_number} deleted successfully",
+            "store_sync_status": sync_st,
+            "store_sync_message": sync_msg,
+        }
 

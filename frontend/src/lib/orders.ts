@@ -4,8 +4,12 @@ import {
   OrderDetail,
   OrderCreateInput,
   OrderUpdateInput,
+  OrderDeleteResult,
   OrderKPIStats,
   OrderStatus,
+  WooCommerceSyncConfig,
+  WooCommerceSyncConfigInput,
+  WooCommerceSyncTestResult,
 } from "@/types";
 
 export interface OrderFilterParams {
@@ -93,9 +97,39 @@ export const ordersApi = {
     });
   },
 
-  async deleteOrder(orderId: string): Promise<{ success: boolean; message: string }> {
-    return apiClient<{ success: boolean; message: string }>(`/orders/${orderId}`, {
+  async deleteOrder(orderId: string, syncToStore: boolean = true): Promise<OrderDeleteResult> {
+    const qs = new URLSearchParams({ sync_to_store: String(syncToStore) });
+    return apiClient<OrderDeleteResult>(`/orders/${orderId}?${qs.toString()}`, {
       method: "DELETE",
+      requiresTenant: true,
+    });
+  },
+
+  async getWooCommerceSyncConfig(): Promise<WooCommerceSyncConfig> {
+    return apiClient<WooCommerceSyncConfig>("/orders/store-sync/woocommerce", {
+      method: "GET",
+      requiresTenant: true,
+    });
+  },
+
+  async saveWooCommerceSyncConfig(
+    input: WooCommerceSyncConfigInput
+  ): Promise<WooCommerceSyncConfig> {
+    return apiClient<WooCommerceSyncConfig>("/orders/store-sync/woocommerce", {
+      method: "POST",
+      body: JSON.stringify(input),
+      requiresTenant: true,
+    });
+  },
+
+  async testWooCommerceSyncConnection(input: {
+    store_url?: string;
+    consumer_key?: string;
+    consumer_secret?: string;
+  }): Promise<WooCommerceSyncTestResult> {
+    return apiClient<WooCommerceSyncTestResult>("/orders/store-sync/woocommerce/test", {
+      method: "POST",
+      body: JSON.stringify(input),
       requiresTenant: true,
     });
   },

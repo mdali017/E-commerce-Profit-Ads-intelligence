@@ -227,3 +227,10 @@ class StoreWebhookConnection(Base, TimestampMixin, TenantMixin):
     last_ping_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     verified_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
+    # Optional Two-Way Store REST API Sync (e.g., WooCommerce v3 Consumer Key/Secret)
+    api_store_url = Column(String(255), nullable=True)
+    api_consumer_key = Column(Text, nullable=True)
+    api_consumer_secret = Column(Text, nullable=True)
+    two_way_sync_enabled = Column(Boolean, default=False, nullable=False)
+    sync_delete_to_store = Column(Boolean, default=False, nullable=False)
+
