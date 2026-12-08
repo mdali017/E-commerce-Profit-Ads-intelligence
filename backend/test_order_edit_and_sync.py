@@ -218,6 +218,35 @@ async def run_order_edit_and_sync_tests():
             assert kpi_res.json()["total_orders"] == 0
             print("5. Delete Order Local-Only vs Two-Way WooCommerce Trash Sync & KPI Cache Invalidation Verified")
 
+            # 8. Primary 1-Click WooCommerce Read/Write Connect & Auto-Webhook Provisioning
+            primary_res = await client.post(
+                "/api/v1/orders/store-sync/woocommerce/connect",
+                headers=headers,
+                json={
+                    "store_url": "https://bedsheet.skylightitsolution.com",
+                    "consumer_key": "ck_mock_primary9999",
+                    "consumer_secret": "cs_mock_secret9999",
+                    "two_way_sync_enabled": True,
+                    "sync_delete_to_store": False,
+                    "webhook_delivery_url": f"https://enlarging-plural-unfrosted.ngrok-free.dev/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+                },
+            )
+            assert primary_res.status_code == 200, primary_res.text
+            pr = primary_res.json()
+            assert pr["connected"] is True and pr["verified"] is True, pr
+            assert pr["webhook_auto_created"] is True, pr
+            assert pr["two_way_sync_enabled"] is True, pr
+            assert pr["consumer_key_masked"].startswith("••••")
+
+            st_check = await client.get(
+                "/api/v1/orders/webhook/status?platform=woocommerce",
+                headers=headers,
+            )
+            assert st_check.status_code == 200
+            assert st_check.json()["verified"] is True
+            assert st_check.json()["source_host"] == "https://bedsheet.skylightitsolution.com"
+            print("6. Primary 1-Click WooCommerce Read/Write Connect & Auto-Webhook Verified")
+
     finally:
         async with AsyncSessionLocal() as db:
             u_res = await db.execute(select(User).where(User.email == owner_email))
@@ -234,7 +263,7 @@ async def run_order_edit_and_sync_tests():
             await db.commit()
 
     print("=" * 72)
-    print("ALL ORDER EDIT & WOOCOMMERCE TWO-WAY SYNC TESTS PASSED (5/5)!")
+    print("ALL ORDER EDIT & WOOCOMMERCE TWO-WAY SYNC TESTS PASSED (6/6)!")
     print("=" * 72)
 
 

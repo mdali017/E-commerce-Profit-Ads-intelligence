@@ -10,6 +10,8 @@ import {
   WooCommerceSyncConfig,
   WooCommerceSyncConfigInput,
   WooCommerceSyncTestResult,
+  WooCommercePrimaryConnectInput,
+  WooCommercePrimaryConnectResult,
 } from "@/types";
 
 export interface OrderFilterParams {
@@ -128,6 +130,16 @@ export const ordersApi = {
     consumer_secret?: string;
   }): Promise<WooCommerceSyncTestResult> {
     return apiClient<WooCommerceSyncTestResult>("/orders/store-sync/woocommerce/test", {
+      method: "POST",
+      body: JSON.stringify(input),
+      requiresTenant: true,
+    });
+  },
+
+  async connectWooCommercePrimaryStore(
+    input: WooCommercePrimaryConnectInput
+  ): Promise<WooCommercePrimaryConnectResult> {
+    return apiClient<WooCommercePrimaryConnectResult>("/orders/store-sync/woocommerce/connect", {
       method: "POST",
       body: JSON.stringify(input),
       requiresTenant: true,

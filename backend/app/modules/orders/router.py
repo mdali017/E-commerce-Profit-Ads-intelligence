@@ -30,6 +30,8 @@ from app.modules.orders.schemas import (
     WooCommerceSyncConfigResponse,
     WooCommerceSyncTestRequest,
     WooCommerceSyncTestResponse,
+    WooCommercePrimaryConnectRequest,
+    WooCommercePrimaryConnectResponse,
 )
 from app.modules.orders.service import OrderService
 from app.modules.orders.woocommerce import WooCommerceConnector
@@ -574,6 +576,24 @@ async def test_woocommerce_sync_connection(
 ):
     """Tests connectivity and Read/Write auth against the merchant's WooCommerce REST API v3."""
     return await WooCommerceConnector.test_rest_api_connection(db, context.tenant_id, payload)
+
+
+@router.post(
+    "/store-sync/woocommerce/connect",
+    response_model=WooCommercePrimaryConnectResponse,
+    summary="Primary 1-Click WooCommerce Read/Write Connect & Auto-Webhook Setup",
+)
+async def connect_woocommerce_primary_store(
+    payload: WooCommercePrimaryConnectRequest,
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Primary WooCommerce onboarding endpoint: validates Read/Write REST API v3 keys,
+    auto-provisions the order.created webhook on WordPress, activates Two-Way Sync,
+    and marks the store verified immediately.
+    """
+    return await WooCommerceConnector.connect_primary_store(db, context.tenant_id, payload)
 
 
 @router.post(

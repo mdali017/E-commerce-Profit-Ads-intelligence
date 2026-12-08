@@ -362,6 +362,28 @@ export interface WooCommerceSyncTestResult {
   message: string;
 }
 
+export interface WooCommercePrimaryConnectInput {
+  store_url: string;
+  consumer_key?: string;
+  consumer_secret?: string;
+  two_way_sync_enabled: boolean;
+  sync_delete_to_store: boolean;
+  webhook_delivery_url?: string;
+}
+
+export interface WooCommercePrimaryConnectResult {
+  connected: boolean;
+  verified: boolean;
+  mode: string;
+  store_url: string;
+  webhook_auto_created: boolean;
+  webhook_id?: string | null;
+  two_way_sync_enabled: boolean;
+  sync_delete_to_store: boolean;
+  consumer_key_masked?: string | null;
+  message: string;
+}
+
 export interface OrderKPIStats {
   total_orders: number;
   pending_orders: number;

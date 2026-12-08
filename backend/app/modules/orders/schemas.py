@@ -257,3 +257,25 @@ class WooCommerceSyncTestResponse(BaseModel):
     store_url: Optional[str] = None
     message: str
 
+
+class WooCommercePrimaryConnectRequest(BaseModel):
+    store_url: str = Field(..., min_length=4, max_length=255)
+    consumer_key: Optional[str] = None
+    consumer_secret: Optional[str] = None
+    two_way_sync_enabled: bool = True
+    sync_delete_to_store: bool = False
+    webhook_delivery_url: Optional[str] = None
+
+
+class WooCommercePrimaryConnectResponse(BaseModel):
+    connected: bool
+    verified: bool
+    mode: str  # live | mock
+    store_url: str
+    webhook_auto_created: bool = False
+    webhook_id: Optional[str] = None
+    two_way_sync_enabled: bool = True
+    sync_delete_to_store: bool = False
+    consumer_key_masked: Optional[str] = None
+    message: str
+

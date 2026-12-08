@@ -362,13 +362,15 @@ class WorkspaceService:
             if conn.status != "verified":
                 continue
             pkey = conn.platform.lower()
+            host_label = conn.source_host or conn.api_store_url or f"Live webhook ({conn.last_event_type})"
+            sync_suffix = " • Two-Way Read/Write" if conn.two_way_sync_enabled else ""
             items.append(
                 ConnectedIntegrationItem(
                     id=conn.id,
                     category="store",
                     provider=pkey,
                     name=platform_labels.get(pkey, f"{pkey.title()} Store"),
-                    detail=conn.source_host or f"Live webhook ({conn.last_event_type})",
+                    detail=f"{host_label}{sync_suffix}",
                     status="connected",
                     connected_at=conn.verified_at or conn.created_at,
                     manage_href="/orders",
@@ -556,6 +558,10 @@ class WorkspaceService:
                 conn.status = "disconnected"
                 conn.source_host = None
                 conn.webhook_id = None
+                conn.two_way_sync_enabled = False
+                conn.sync_delete_to_store = False
+                conn.api_consumer_key = None
+                conn.api_consumer_secret = None
                 label = store_labels.get(conn.platform.lower(), f"{conn.platform.title()} Store")
 
         elif cat == "meta_ads":

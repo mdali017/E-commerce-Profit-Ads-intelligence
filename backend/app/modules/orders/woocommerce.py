@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redis import delete_cache_prefix
 from app.modules.couriers.crypto import encrypt_secret, decrypt_secret, mask_secret
 from app.modules.orders.models import (
     Order,
@@ -28,6 +29,8 @@ from app.modules.orders.schemas import (
     WooCommerceSyncConfigResponse,
     WooCommerceSyncTestRequest,
     WooCommerceSyncTestResponse,
+    WooCommercePrimaryConnectRequest,
+    WooCommercePrimaryConnectResponse,
 )
 from app.modules.orders.service import OrderService
 
@@ -567,4 +570,209 @@ class WooCommerceConnector:
                 "failed",
                 f"Deleted in ProfitPulse, but could not reach WooCommerce store: {e}",
             )
+
+    @classmethod
+    async def connect_primary_store(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        payload: WooCommercePrimaryConnectRequest,
+    ) -> WooCommercePrimaryConnectResponse:
+        """
+        Primary 1-click WooCommerce Read/Write connection:
+        1. Validates Store URL + Consumer Key/Secret against WooCommerce REST API v3.
+        2. Auto-provisions (or updates) the `order.created` Webhook in WordPress using Read/Write API.
+        3. Encrypts & saves credentials, marks the store `verified`, activates Two-Way Sync,
+           and invalidates executive overview cache immediately.
+        """
+        conn = await cls._get_wc_connection(db, tenant_id)
+        store_url = cls.normalize_store_url(
+            payload.store_url or (conn.api_store_url if conn else None) or (conn.source_host if conn else None)
+        )
+        ck = (
+            payload.consumer_key.strip()
+            if not _is_masked_or_empty(payload.consumer_key)
+            else (decrypt_secret(conn.api_consumer_key) if conn and conn.api_consumer_key else "")
+        )
+        cs = (
+            payload.consumer_secret.strip()
+            if not _is_masked_or_empty(payload.consumer_secret)
+            else (decrypt_secret(conn.api_consumer_secret) if conn and conn.api_consumer_secret else "")
+        )
+
+        if not store_url or not ck or not cs:
+            return WooCommercePrimaryConnectResponse(
+                connected=False,
+                verified=False,
+                mode="live",
+                store_url=store_url,
+                message="Store URL, Consumer Key (ck_...) এবং Consumer Secret (cs_...) — তিনটিই আবশ্যক।",
+            )
+
+        is_mock = cls.is_mock_wc_key(ck)
+        webhook_auto_created = False
+        registered_webhook_id: Optional[str] = conn.webhook_id if conn else None
+        delivery_url = (payload.webhook_delivery_url or "").strip()
+        is_public_delivery = bool(
+            delivery_url
+            and delivery_url.startswith(("http://", "https://"))
+            and "127.0.0.1" not in delivery_url
+            and "localhost" not in delivery_url
+        )
+
+        if is_mock:
+            webhook_auto_created = True
+            registered_webhook_id = registered_webhook_id or "mock_wh_1"
+        else:
+            # Step 1: Verify Read access against /wp-json/wc/v3/orders
+            try:
+                async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+                    orders_resp = await client.get(
+                        f"{store_url}/wp-json/wc/v3/orders",
+                        params={"per_page": 1},
+                        auth=(ck, cs),
+                        headers={"Accept": "application/json"},
+                    )
+                    if orders_resp.status_code != 200:
+                        err_detail = ""
+                        try:
+                            err_detail = orders_resp.json().get("message") or ""
+                        except Exception:
+                            err_detail = orders_resp.text[:160]
+                        return WooCommercePrimaryConnectResponse(
+                            connected=False,
+                            verified=False,
+                            mode="live",
+                            store_url=store_url,
+                            message=(
+                                f"WooCommerce API কানেক্ট হয়নি (HTTP {orders_resp.status_code}): "
+                                f"{err_detail or 'Consumer Key/Secret এবং Read/Write পারমিশন চেক করুন।'}"
+                            ),
+                        )
+
+                    # Step 2: Verify Write permission & auto-register order.created webhook
+                    if is_public_delivery:
+                        existing_wh_id: Optional[str] = None
+                        wh_list_resp = await client.get(
+                            f"{store_url}/wp-json/wc/v3/webhooks",
+                            params={"per_page": 100},
+                            auth=(ck, cs),
+                            headers={"Accept": "application/json"},
+                        )
+                        if wh_list_resp.status_code == 200 and isinstance(wh_list_resp.json(), list):
+                            for wh in wh_list_resp.json():
+                                wh_name = str(wh.get("name") or "")
+                                wh_url = str(wh.get("delivery_url") or "")
+                                if (
+                                    wh_name == "ProfitPulse Realtime Order Sync"
+                                    or "/orders/webhook/woocommerce" in wh_url
+                                ):
+                                    existing_wh_id = str(wh.get("id"))
+                                    break
+
+                        wh_body = {
+                            "name": "ProfitPulse Realtime Order Sync",
+                            "topic": "order.created",
+                            "delivery_url": delivery_url,
+                            "status": "active",
+                        }
+                        if existing_wh_id:
+                            wh_save = await client.put(
+                                f"{store_url}/wp-json/wc/v3/webhooks/{existing_wh_id}",
+                                auth=(ck, cs),
+                                json=wh_body,
+                                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                            )
+                        else:
+                            wh_save = await client.post(
+                                f"{store_url}/wp-json/wc/v3/webhooks",
+                                auth=(ck, cs),
+                                json=wh_body,
+                                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                            )
+
+                        if wh_save.status_code in (200, 201):
+                            webhook_auto_created = True
+                            try:
+                                registered_webhook_id = str(wh_save.json().get("id") or existing_wh_id or "")
+                            except Exception:
+                                registered_webhook_id = existing_wh_id
+                        elif wh_save.status_code in (401, 403):
+                            return WooCommercePrimaryConnectResponse(
+                                connected=False,
+                                verified=False,
+                                mode="live",
+                                store_url=store_url,
+                                message=(
+                                    "এই API Key-তে Write পারমিশন নেই (শুধু Read আছে)। "
+                                    "অনুগ্রহ করে WooCommerce -> REST API -> Add key থেকে Permissions: 'Read/Write' সিলেক্ট করে নতুন Key দিন।"
+                                ),
+                            )
+                        else:
+                            logger.warning(
+                                f"WooCommerce auto-webhook warning ({wh_save.status_code}): {wh_save.text[:160]}"
+                            )
+            except httpx.RequestError as e:
+                return WooCommercePrimaryConnectResponse(
+                    connected=False,
+                    verified=False,
+                    mode="live",
+                    store_url=store_url,
+                    message=f"{store_url}-এ সংযোগ করা যায়নি: {e}",
+                )
+
+        # Step 3: Persist verified connection + encrypted Read/Write credentials
+        now = datetime.utcnow()
+        enc_ck = encrypt_secret(ck)
+        enc_cs = encrypt_secret(cs)
+        if conn:
+            conn.status = "verified"
+            conn.source_host = store_url
+            conn.webhook_id = registered_webhook_id or conn.webhook_id
+            conn.last_event_type = "api_connect"
+            conn.last_ping_at = now
+            conn.verified_at = now
+            conn.api_store_url = store_url
+            conn.api_consumer_key = enc_ck
+            conn.api_consumer_secret = enc_cs
+            conn.two_way_sync_enabled = bool(payload.two_way_sync_enabled)
+            conn.sync_delete_to_store = bool(payload.sync_delete_to_store)
+        else:
+            conn = StoreWebhookConnection(
+                tenant_id=tenant_id,
+                platform="woocommerce",
+                status="verified",
+                source_host=store_url,
+                webhook_id=registered_webhook_id,
+                last_event_type="api_connect",
+                last_ping_at=now,
+                verified_at=now,
+                api_store_url=store_url,
+                api_consumer_key=enc_ck,
+                api_consumer_secret=enc_cs,
+                two_way_sync_enabled=bool(payload.two_way_sync_enabled),
+                sync_delete_to_store=bool(payload.sync_delete_to_store),
+            )
+            db.add(conn)
+
+        await db.commit()
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+
+        wh_note = (
+            " Real-time order webhook auto-configured & Two-Way Sync active!"
+            if webhook_auto_created
+            else " Two-Way Read/Write Sync active!"
+        )
+        return WooCommercePrimaryConnectResponse(
+            connected=True,
+            verified=True,
+            mode="mock" if is_mock else "live",
+            store_url=store_url,
+            webhook_auto_created=webhook_auto_created,
+            webhook_id=registered_webhook_id,
+            two_way_sync_enabled=bool(payload.two_way_sync_enabled),
+            sync_delete_to_store=bool(payload.sync_delete_to_store),
+            consumer_key_masked=mask_secret(enc_ck),
+            message=f"Website connected successfully!{wh_note}",
+        )
 
