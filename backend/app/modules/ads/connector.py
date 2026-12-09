@@ -4,6 +4,7 @@ from decimal import Decimal
 from datetime import datetime, date, timedelta
 from typing import List, Dict, Any, Optional
 
+from fastapi import HTTPException, status
 from app.core.http import get_http_client
 
 logger = logging.getLogger("meta_connector")
@@ -49,10 +50,24 @@ class MetaMarketingConnector:
                             "daily_budget": Decimal(str(int(item["daily_budget"]) / 100)) if item.get("daily_budget") else None,
                             "lifetime_budget": Decimal(str(int(item["lifetime_budget"]) / 100)) if item.get("lifetime_budget") else None,
                         })
-                    if campaigns:
-                        return campaigns
+                    return campaigns
+                err_msg = ""
+                try:
+                    err_msg = resp.json().get("error", {}).get("message") or resp.text[:160]
+                except Exception:
+                    err_msg = resp.text[:160]
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Meta Graph API rejected credentials (HTTP {resp.status_code}): {err_msg}",
+                )
+            except HTTPException:
+                raise
             except Exception as e:
-                logger.warning(f"Meta Graph API campaigns request failed, falling back to simulated data: {e}")
+                logger.warning(f"Meta Graph API campaigns request failed: {e}")
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Could not reach Meta Graph API: {e}",
+                )
 
         # Resilient demo campaigns generator for Bangladeshi e-commerce
         return [
@@ -84,7 +99,7 @@ class MetaMarketingConnector:
 
     @classmethod
     async def fetch_insights(
-        cls, account_id: str, access_token: str, date_preset: str = "last_7d"
+        cls, account_id: str, access_token: str, date_preset: str = "last_30d"
     ) -> List[Dict[str, Any]]:
         """
         Fetches daily insights breakdown at campaign level.
@@ -145,10 +160,12 @@ class MetaMarketingConnector:
                             "meta_reported_conversion_value": conversion_val,
                             "meta_claimed_roas": round(claimed_roas, 2),
                         })
-                    if insights:
-                        return insights
+                    return insights
+                logger.warning(f"Meta Graph API insights returned HTTP {resp.status_code}: {resp.text[:160]}")
+                return []
             except Exception as e:
-                logger.warning(f"Meta Graph API insights request failed, falling back to simulated data: {e}")
+                logger.warning(f"Meta Graph API insights request failed: {e}")
+                return []
 
         # Resilient simulation dataset for offline development & live testing
         today = date.today()

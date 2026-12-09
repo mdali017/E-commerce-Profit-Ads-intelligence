@@ -2,7 +2,7 @@ import logging
 from decimal import Decimal
 from datetime import datetime, date
 from typing import List, Dict, Any, Optional
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_, or_, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
 
@@ -14,7 +14,7 @@ from app.modules.ads.schemas import (
 )
 from app.modules.ads.connector import MetaMarketingConnector
 from app.modules.orders.models import Order, OrderAttribution, OrderStatus
-from app.core.redis import get_cache, set_cache, delete_cache
+from app.core.redis import get_cache, set_cache, delete_cache, delete_cache_prefix
 
 logger = logging.getLogger("ads_service")
 
@@ -75,10 +75,27 @@ class AdsService:
         await db.commit()
         await db.refresh(target_acc)
 
-        # Trigger immediate campaign discovery
+        # Trigger immediate campaign discovery (validates real Meta token before committing!)
         await cls.sync_campaigns(db, tenant_id, target_acc)
+        # Purge any stale demo insight rows if this is a real Meta token
+        if not (target_acc.access_token or "").startswith(("mock_", "test_")):
+            await db.execute(
+                delete(MetaDailyInsight).where(
+                    and_(
+                        MetaDailyInsight.tenant_id == tenant_id,
+                        MetaDailyInsight.ad_account_id == target_acc.id,
+                        MetaDailyInsight.campaign_id.in_(["238491001", "238491002", "238491003"]),
+                    )
+                )
+            )
+            await db.commit()
         # Trigger immediate insights discovery
         await cls.sync_daily_insights(db, tenant_id, target_acc)
+
+        # Evict cached overview, ads KPI, and P&L snapshots immediately
+        await delete_cache(f"ads:kpis:{tenant_id}")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
 
         await db.refresh(target_acc)
         return target_acc
@@ -121,14 +138,16 @@ class AdsService:
 
         # Batch lookup existing campaigns for this tenant in 1 query
         c_ids = [c["campaign_id"] for c in campaigns_data]
-        existing_stmt = select(MetaCampaign).where(
-            and_(
-                MetaCampaign.tenant_id == tenant_id,
-                MetaCampaign.campaign_id.in_(c_ids),
+        existing_by_cid = {}
+        if c_ids:
+            existing_stmt = select(MetaCampaign).where(
+                and_(
+                    MetaCampaign.tenant_id == tenant_id,
+                    MetaCampaign.campaign_id.in_(c_ids),
+                )
             )
-        )
-        existing_res = await db.execute(existing_stmt)
-        existing_by_cid = {c.campaign_id: c for c in existing_res.scalars().all()}
+            existing_res = await db.execute(existing_stmt)
+            existing_by_cid = {c.campaign_id: c for c in existing_res.scalars().all()}
 
         synced = []
         for c_data in campaigns_data:
@@ -156,6 +175,9 @@ class AdsService:
 
         account.last_synced_at = datetime.utcnow()
         await db.commit()
+        await delete_cache(f"ads:kpis:{tenant_id}")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
         return synced
 
     @classmethod
@@ -173,6 +195,14 @@ class AdsService:
         )
 
         # Batch lookup existing insights for this tenant and ad account in 1 query
+        if not insights_data:
+            account.last_synced_at = datetime.utcnow()
+            await db.commit()
+            await delete_cache(f"ads:kpis:{tenant_id}")
+            await delete_cache_prefix(f"overview:{tenant_id}:")
+            await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
+            return []
+
         camp_ids = list({row["campaign_id"] for row in insights_data})
         report_dates = list({row["report_date"] for row in insights_data})
 
@@ -227,6 +257,9 @@ class AdsService:
 
         account.last_synced_at = datetime.utcnow()
         await db.commit()
+        await delete_cache(f"ads:kpis:{tenant_id}")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
         return synced
 
     @classmethod

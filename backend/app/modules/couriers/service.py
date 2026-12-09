@@ -43,7 +43,7 @@ from app.modules.couriers.connectors.pathao import PathaoConnector
 from app.modules.couriers.connectors.ecourier import ECourierConnector
 from app.modules.orders.models import Order, OrderStatus, PaymentStatus, OrderStatusHistory
 from app.modules.crm.service import CRMService
-from app.core.redis import get_cache, set_cache, delete_cache
+from app.core.redis import get_cache, set_cache, delete_cache, delete_cache_prefix
 
 logger = logging.getLogger("courier_service")
 
@@ -173,6 +173,7 @@ class CourierService:
             existing.token_expires_at = None
 
             await db.commit()
+            await delete_cache_prefix(f"overview:{tenant_id}:")
             await db.refresh(existing)
             return cls.serialize_credential(existing)
         else:
@@ -198,6 +199,7 @@ class CourierService:
             )
             db.add(new_cred)
             await db.commit()
+            await delete_cache_prefix(f"overview:{tenant_id}:")
             await db.refresh(new_cred)
             return cls.serialize_credential(new_cred)
 
@@ -226,6 +228,7 @@ class CourierService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Credential not found.")
         await db.delete(cred)
         await db.commit()
+        await delete_cache_prefix(f"overview:{tenant_id}:")
         return {"success": True, "message": f"{cred.provider.value} credential removed."}
 
     @classmethod
