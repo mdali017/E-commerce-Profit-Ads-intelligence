@@ -28,18 +28,11 @@ import {
 import Link from "next/link";
 
 import { getSessionCache, setSessionCache } from "@/lib/swr";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 
 const OVERVIEW_CACHE_PREFIX = "profitpulse_overview_cache_";
 const BRIEFING_CACHE_PREFIX = "profitpulse_briefing_cache_";
 const AUTO_REFRESH_INTERVAL_MS = 45000;
-
-function formatSyncClock(d: Date): string {
-  return d.toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
 
 function getCachedOverview(range: string): ExecutiveOverviewResponse | null {
   return getSessionCache<ExecutiveOverviewResponse>(`${OVERVIEW_CACHE_PREFIX}${range}`);
@@ -249,16 +242,11 @@ export default function OverviewPage() {
             ))}
           </div>
 
-          <p
-            aria-hidden="true"
-            className="text-[10.5px] leading-none text-slate-400/75 dark:text-slate-500/80 select-none pointer-events-none pr-1 tracking-tight"
-          >
-            {lastUpdatedAt && nextUpdateAt
-              ? `Updated ${formatSyncClock(lastUpdatedAt)} · Next update ${formatSyncClock(nextUpdateAt)}`
-              : isRefreshing
-              ? "Updating..."
-              : ""}
-          </p>
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={isRefreshing}
+          />
         </div>
       </div>
 

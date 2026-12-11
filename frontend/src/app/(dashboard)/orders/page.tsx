@@ -18,6 +18,7 @@ import { ManualOrderModal } from "@/components/orders/ManualOrderModal";
 import { OrderDetailDrawer } from "@/components/orders/OrderDetailDrawer";
 import { WooCommerceSettingsModal } from "@/components/orders/WooCommerceSettingsModal";
 import { DispatchOrderModal } from "@/components/couriers/DispatchOrderModal";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 import {
   Plus,
   RefreshCw,
@@ -42,11 +43,15 @@ const STATUS_TABS = [
   { id: "cancelled", label: "Cancelled", icon: XCircle },
 ];
 
+const ORDERS_AUTO_REFRESH_MS = 10000;
+
 export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [kpis, setKpis] = useState<OrderKPIStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Filters state
@@ -95,6 +100,9 @@ export default function OrdersPage() {
 
       setOrders(ordersData);
       setKpis(kpisData);
+      const now = new Date();
+      setLastUpdatedAt(now);
+      setNextUpdateAt(new Date(now.getTime() + ORDERS_AUTO_REFRESH_MS));
       if (!debouncedSearch) {
         setSessionCache(cacheKey, { orders: ordersData, kpis: kpisData });
       }
@@ -127,7 +135,7 @@ export default function OrdersPage() {
   useEffect(() => {
     const interval = setInterval(() => {
       loadData(true);
-    }, 10000);
+    }, ORDERS_AUTO_REFRESH_MS);
     return () => clearInterval(interval);
   }, [loadData]);
 
@@ -287,49 +295,43 @@ export default function OrdersPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Realtime Live Pulse */}
-          <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 text-[11px] font-medium text-slate-600 dark:text-slate-300">
-            <span className={`w-2 h-2 rounded-full ${isRefreshing ? "bg-purple-500 animate-ping" : "bg-emerald-500 animate-pulse"}`} />
-            <span>{isRefreshing ? "Syncing..." : "Realtime Active"}</span>
+        <div className="flex flex-col items-start sm:items-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Store Connection Status Pill */}
+            {kpis && kpis.total_orders > 0 ? (
+              <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Store Connected</span>
+              </div>
+            ) : (
+              <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                <span>Awaiting Orders</span>
+              </div>
+            )}
+
+            <button
+              onClick={() => setIsWooModalOpen(true)}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold border border-purple-200 dark:border-purple-900/60 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 transition-colors flex items-center gap-1.5 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Connect Store / Webhook
+            </button>
+
+            <button
+              onClick={() => setIsManualModalOpen(true)}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              New Manual Order (F-Commerce)
+            </button>
           </div>
 
-          {/* Store Connection Status Pill */}
-          {kpis && kpis.total_orders > 0 ? (
-            <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Store Connected</span>
-            </div>
-          ) : (
-            <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-              <span className="w-2 h-2 rounded-full bg-amber-500" />
-              <span>Awaiting Orders</span>
-            </div>
-          )}
-
-          <button
-            onClick={() => setIsWooModalOpen(true)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-purple-200 dark:border-purple-900/60 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            Connect Store / Webhook
-          </button>
-
-          <button
-            onClick={() => loadData(false)}
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-            title="Refresh Orders"
-          >
-            <RefreshCw className={`w-4 h-4 ${isRefreshing ? "animate-spin text-purple-600" : ""}`} />
-          </button>
-
-          <button
-            onClick={() => setIsManualModalOpen(true)}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            New Manual Order (F-Commerce)
-          </button>
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={isRefreshing}
+          />
         </div>
       </div>
 

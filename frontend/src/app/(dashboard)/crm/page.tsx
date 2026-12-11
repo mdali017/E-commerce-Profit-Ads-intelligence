@@ -15,6 +15,7 @@ import {
 } from "@/types";
 
 const CRM_CACHE_KEY = "profitpulse_crm_cache";
+const CRM_AUTO_REFRESH_MS = 60000;
 
 interface CRMCacheData {
   customers: Customer[];
@@ -28,6 +29,7 @@ import { CustomerTable } from "@/components/crm/CustomerTable";
 import { CustomerDetailDrawer } from "@/components/crm/CustomerDetailDrawer";
 import { SMSGatewayModal } from "@/components/crm/SMSGatewayModal";
 import { TestSMSModal } from "@/components/crm/TestSMSModal";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 import {
   Users,
   MessageSquare,
@@ -50,6 +52,8 @@ export default function CRMPage() {
   const [logs, setLogs] = useState<SMSMessageLog[]>([]);
 
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
   const [search, setSearch] = useState("");
   const [segmentFilter, setSegmentFilter] = useState("all");
 
@@ -74,6 +78,9 @@ export default function CRMPage() {
       setGateway(gwRes);
       setRules(ruleList);
       setLogs(logList);
+      const now = new Date();
+      setLastUpdatedAt(now);
+      setNextUpdateAt(new Date(now.getTime() + CRM_AUTO_REFRESH_MS));
 
       if (!search.trim() && segmentFilter === "all") {
         setSessionCache<CRMCacheData>(CRM_CACHE_KEY, {
@@ -104,6 +111,13 @@ export default function CRMPage() {
     }
     // 2. Silently revalidate fresh metrics in background
     loadData(!!cached);
+  }, [segmentFilter]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadData(true);
+    }, CRM_AUTO_REFRESH_MS);
+    return () => clearInterval(interval);
   }, [segmentFilter]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -165,22 +179,30 @@ export default function CRMPage() {
           </p>
         </div>
 
-        <div className="flex items-center space-x-2">
-          <button
-            onClick={() => setIsTestSMSModalOpen(true)}
-            className="inline-flex items-center px-3.5 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors shadow-sm"
-          >
-            <Send className="w-3.5 h-3.5 mr-1.5 text-blue-500" />
-            Test SMS
-          </button>
+        <div className="flex flex-col items-start md:items-end gap-1.5">
+          <div className="flex items-center space-x-2">
+            <button
+              onClick={() => setIsTestSMSModalOpen(true)}
+              className="inline-flex items-center px-3.5 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition-colors shadow-sm cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5 mr-1.5 text-blue-500" />
+              Test SMS
+            </button>
 
-          <button
-            onClick={() => setIsGatewayModalOpen(true)}
-            className="inline-flex items-center px-3.5 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-sm"
-          >
-            <Server className="w-3.5 h-3.5 mr-1.5" />
-            SMS Gateway Config
-          </button>
+            <button
+              onClick={() => setIsGatewayModalOpen(true)}
+              className="inline-flex items-center px-3.5 py-2 text-xs font-semibold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-sm cursor-pointer"
+            >
+              <Server className="w-3.5 h-3.5 mr-1.5" />
+              SMS Gateway Config
+            </button>
+          </div>
+
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={loading}
+          />
         </div>
       </div>
 

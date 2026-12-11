@@ -16,6 +16,7 @@ import { PnLTrendChart } from "@/components/pnl/PnLTrendChart";
 import { ExpenseModal } from "@/components/pnl/ExpenseModal";
 import { ExpenseTable } from "@/components/pnl/ExpenseTable";
 import { ProductPnLTable } from "@/components/pnl/ProductPnLTable";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 import {
   TrendingUp,
   Download,
@@ -24,8 +25,9 @@ import {
   Layers,
   Package,
   Receipt,
-  RefreshCw,
 } from "lucide-react";
+
+const PNL_AUTO_REFRESH_MS = 60000;
 
 interface PnLCacheData {
   summary: PnLSummary | null;
@@ -49,6 +51,8 @@ export default function PnLPage() {
   const [productPnl, setProductPnl] = useState<ProductPnLItem[]>([]);
 
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
 
   // Calculate start & end date strings based on preset
@@ -94,6 +98,9 @@ export default function PnLPage() {
       setExpenses(expRes);
       setCategories(catRes);
       setProductPnl(prodRes);
+      const now = new Date();
+      setLastUpdatedAt(now);
+      setNextUpdateAt(new Date(now.getTime() + PNL_AUTO_REFRESH_MS));
 
       setSessionCache<PnLCacheData>(cacheKey, {
         summary: sumRes,
@@ -127,6 +134,13 @@ export default function PnLPage() {
     loadData(!!cached);
   }, [dateRange, dateBasis]);
 
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadData(true);
+    }, PNL_AUTO_REFRESH_MS);
+    return () => clearInterval(interval);
+  }, [dateRange, dateBasis]);
+
   async function handleDeleteExpense(id: string) {
     if (!confirm("Are you sure you want to delete this operating expense?")) return;
     try {
@@ -157,79 +171,78 @@ export default function PnLPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Date Basis Switcher */}
-          <div className="bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex items-center text-xs font-semibold">
-            <button
-              onClick={() => setDateBasis("delivery_date")}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                dateBasis === "delivery_date"
-                  ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-              }`}
-            >
-              Delivery Date (Cash)
-            </button>
-            <button
-              onClick={() => setDateBasis("order_date")}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                dateBasis === "order_date"
-                  ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
-                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
-              }`}
-            >
-              Order Date (Cohort)
-            </button>
-          </div>
-
-          {/* Date Range Presets */}
-          <div className="bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex items-center text-xs font-semibold">
-            {(["today", "7d", "30d", "month"] as const).map((r) => (
+        <div className="flex flex-col items-start lg:items-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Date Basis Switcher */}
+            <div className="bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex items-center text-xs font-semibold">
               <button
-                key={r}
-                onClick={() => setDateRange(r)}
-                className={`px-2.5 py-1.5 rounded-lg transition-all ${
-                  dateRange === r
+                onClick={() => setDateBasis("delivery_date")}
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                  dateBasis === "delivery_date"
                     ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
                     : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
                 }`}
               >
-                {r === "today"
-                  ? "Today"
-                  : r === "7d"
-                  ? "7 Days"
-                  : r === "30d"
-                  ? "30 Days"
-                  : "This Month"}
+                Delivery Date (Cash)
               </button>
-            ))}
+              <button
+                onClick={() => setDateBasis("order_date")}
+                className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                  dateBasis === "order_date"
+                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
+                }`}
+              >
+                Order Date (Cohort)
+              </button>
+            </div>
+
+            {/* Date Range Presets */}
+            <div className="bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex items-center text-xs font-semibold">
+              {(["today", "7d", "30d", "month"] as const).map((r) => (
+                <button
+                  key={r}
+                  onClick={() => setDateRange(r)}
+                  className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
+                    dateRange === r
+                      ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                      : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
+                  }`}
+                >
+                  {r === "today"
+                    ? "Today"
+                    : r === "7d"
+                    ? "7 Days"
+                    : r === "30d"
+                    ? "30 Days"
+                    : "This Month"}
+                </button>
+              ))}
+            </div>
+
+            {/* Action Buttons */}
+            <button
+              onClick={() => setIsExpenseModalOpen(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 rounded-xl text-xs font-bold hover:bg-slate-800 dark:hover:bg-slate-100 transition-all shadow-xs cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add Expense
+            </button>
+
+            <button
+              onClick={handleExportCsv}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              Export CSV
+            </button>
           </div>
 
-          {/* Action Buttons */}
-          <button
-            onClick={() => setIsExpenseModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 rounded-xl text-xs font-bold hover:bg-slate-800 dark:hover:bg-slate-100 transition-all shadow-xs"
-          >
-            <Plus className="w-4 h-4" />
-            Add Expense
-          </button>
-
-          <button
-            onClick={handleExportCsv}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all shadow-md shadow-emerald-600/20"
-          >
-            <Download className="w-4 h-4" />
-            Export CSV
-          </button>
-
-          <button
-            onClick={() => loadData(false)}
-            disabled={loading}
-            className="p-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl hover:bg-slate-50 transition-all disabled:opacity-50"
-            title="Refresh financial data"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={loading}
+          />
         </div>
       </div>
 

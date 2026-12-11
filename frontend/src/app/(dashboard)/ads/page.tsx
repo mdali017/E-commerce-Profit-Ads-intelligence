@@ -9,6 +9,7 @@ import { AdsStats } from "@/components/ads/AdsStats";
 import { CampaignTable } from "@/components/ads/CampaignTable";
 import { ConnectMetaModal } from "@/components/ads/ConnectMetaModal";
 import { BackgroundJobToast } from "@/components/shared/BackgroundJobToast";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 import {
   TrendingUp,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 
 const ADS_CACHE_KEY = "profitpulse_ads_cache";
+const ADS_AUTO_REFRESH_MS = 60000;
 
 interface AdsCacheData {
   campaigns: CampaignPerformanceItem[];
@@ -30,6 +32,8 @@ export default function AdsPage() {
   const [kpis, setKpis] = useState<AdsKPIStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
   const [activeJob, setActiveJob] = useState<BackgroundJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
@@ -44,6 +48,9 @@ export default function AdsPage() {
       ]);
       setCampaigns(perfData);
       setKpis(kpisData);
+      const now = new Date();
+      setLastUpdatedAt(now);
+      setNextUpdateAt(new Date(now.getTime() + ADS_AUTO_REFRESH_MS));
       setSessionCache<AdsCacheData>(ADS_CACHE_KEY, { campaigns: perfData, kpis: kpisData });
     } catch (err: any) {
       console.error("Failed to load ads intelligence:", err);
@@ -67,6 +74,13 @@ export default function AdsPage() {
     // 2. Silently revalidate fresh metrics in background
     loadData(!!cached);
   }, []);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadData(true);
+    }, ADS_AUTO_REFRESH_MS);
+    return () => clearInterval(interval);
+  }, [loadData]);
 
   const handleSyncInsights = async () => {
     setSyncing(true);
@@ -105,23 +119,31 @@ export default function AdsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={handleSyncInsights}
-            disabled={syncing}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-purple-200 dark:border-purple-900/60 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 transition-colors flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-            {syncing ? "Syncing Meta..." : "Sync Meta Insights"}
-          </button>
+        <div className="flex flex-col items-start sm:items-end gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={handleSyncInsights}
+              disabled={syncing}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold border border-purple-200 dark:border-purple-900/60 bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+              {syncing ? "Syncing Meta..." : "Sync Meta Insights"}
+            </button>
 
-          <button
-            onClick={() => setIsConnectModalOpen(true)}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5"
-          >
-            <Key className="w-4 h-4" />
-            Connect Ad Account
-          </button>
+            <button
+              onClick={() => setIsConnectModalOpen(true)}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 transition-all shadow-md shadow-blue-500/20 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Key className="w-4 h-4" />
+              Connect Ad Account
+            </button>
+          </div>
+
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={loading}
+          />
         </div>
       </div>
 

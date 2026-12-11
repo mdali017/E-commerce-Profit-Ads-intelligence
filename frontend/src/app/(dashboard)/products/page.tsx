@@ -10,9 +10,11 @@ import { AddProductModal } from "@/components/products/AddProductModal";
 import { CostAuditModal } from "@/components/products/CostAuditModal";
 import { BulkUploadModal } from "@/components/products/BulkUploadModal";
 import { SmartCogsSetupModal, SmartCogsTab } from "@/components/products/SmartCogsSetupModal";
-import { Plus, UploadCloud, RefreshCw, AlertCircle, Percent, CheckCircle2, CloudDownload } from "lucide-react";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
+import { Plus, UploadCloud, AlertCircle, Percent, CheckCircle2, CloudDownload } from "lucide-react";
 
 const PRODUCTS_CACHE_KEY = "profitpulse_products_cache";
+const PRODUCTS_AUTO_REFRESH_MS = 60000;
 
 interface ProductsCacheData {
   products: Product[];
@@ -23,6 +25,8 @@ export default function ProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [stats, setStats] = useState<CostCoverageStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Filters state
@@ -59,6 +63,9 @@ export default function ProductsPage() {
 
       setProducts(prodsData);
       setStats(statsData);
+      const now = new Date();
+      setLastUpdatedAt(now);
+      setNextUpdateAt(new Date(now.getTime() + PRODUCTS_AUTO_REFRESH_MS));
 
       if (!search.trim() && !categoryFilter && costFilter === "all") {
         setSessionCache<ProductsCacheData>(PRODUCTS_CACHE_KEY, {
@@ -84,6 +91,13 @@ export default function ProductsPage() {
     }
     // 2. Silently revalidate fresh metrics in background
     loadData(!!cached);
+  }, [loadData]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadData(true);
+    }, PRODUCTS_AUTO_REFRESH_MS);
+    return () => clearInterval(interval);
   }, [loadData]);
 
   // Unique categories for filter dropdown
@@ -185,50 +199,50 @@ export default function ProductsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => loadData()}
-            title="Refresh Catalog"
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
+        <div className="flex flex-col items-start sm:items-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleQuickSyncWooCommerce}
+              disabled={syncingWc}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <CloudDownload className={`w-4 h-4 ${syncingWc ? "animate-bounce" : ""}`} />
+              {syncingWc ? "Syncing Store..." : "Sync WooCommerce"}
+            </button>
 
-          <button
-            onClick={handleQuickSyncWooCommerce}
-            disabled={syncingWc}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <CloudDownload className={`w-4 h-4 ${syncingWc ? "animate-bounce" : ""}`} />
-            {syncingWc ? "Syncing Store..." : "Sync WooCommerce"}
-          </button>
+            <button
+              onClick={() => setSmartModalTab("margin_rule")}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-purple-500/30 bg-purple-50 dark:bg-purple-950/40 text-xs font-semibold text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 shadow-xs transition-colors cursor-pointer"
+            >
+              <Percent className="w-4 h-4" />
+              Bulk Cost % Rule
+            </button>
 
-          <button
-            onClick={() => setSmartModalTab("margin_rule")}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-purple-500/30 bg-purple-50 dark:bg-purple-950/40 text-xs font-semibold text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 shadow-xs transition-colors cursor-pointer"
-          >
-            <Percent className="w-4 h-4" />
-            Bulk Cost % Rule
-          </button>
+            <button
+              onClick={() => setIsBulkModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-colors cursor-pointer"
+            >
+              <UploadCloud className="w-4 h-4 text-blue-500" />
+              CSV Export / Upload
+            </button>
 
-          <button
-            onClick={() => setIsBulkModalOpen(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-colors cursor-pointer"
-          >
-            <UploadCloud className="w-4 h-4 text-blue-500" />
-            CSV Export / Upload
-          </button>
+            <button
+              onClick={() => {
+                setEditingProduct(null);
+                setIsAddModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add Product
+            </button>
+          </div>
 
-          <button
-            onClick={() => {
-              setEditingProduct(null);
-              setIsAddModalOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Add Product
-          </button>
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={loading}
+          />
         </div>
       </div>
 

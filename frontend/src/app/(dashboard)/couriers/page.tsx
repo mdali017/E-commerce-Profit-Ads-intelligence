@@ -15,6 +15,7 @@ import { ShipmentTable } from "@/components/couriers/ShipmentTable";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
 import { ShipmentDetailDrawer } from "@/components/couriers/ShipmentDetailDrawer";
 import { BackgroundJobToast } from "@/components/shared/BackgroundJobToast";
+import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 import {
   Truck,
   RefreshCw,
@@ -46,6 +47,8 @@ const STATUS_TABS = [
   { id: "returned", label: "Returned", icon: RotateCcw },
 ];
 
+const COURIER_AUTO_REFRESH_MS = 45000;
+
 export default function CouriersPage() {
   const [shipments, setShipments] = useState<CourierShipment[]>([]);
   const [kpis, setKpis] = useState<CourierKPIStats | null>(null);
@@ -67,6 +70,8 @@ export default function CouriersPage() {
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [selectedShipment, setSelectedShipment] = useState<CourierShipment | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
 
   const loadData = useCallback(async (silent = false) => {
     if (!silent && shipments.length === 0) setLoading(true);
@@ -92,6 +97,9 @@ export default function CouriersPage() {
       setShipments(shipmentsData);
       setKpis(kpisData);
       setCredentials(credsData);
+      const now = new Date();
+      setLastUpdatedAt(now);
+      setNextUpdateAt(new Date(now.getTime() + COURIER_AUTO_REFRESH_MS));
       if (selectedStatus === "all" && providerFilter === "all" && settlementFilter === "all" && daysFilter === "all" && !search) {
         setSessionCache<CourierCacheData>(COURIER_CACHE_KEY, {
           shipments: shipmentsData,
@@ -128,6 +136,14 @@ export default function CouriersPage() {
     const handler = () => loadData();
     window.addEventListener("tenantChanged", handler);
     return () => window.removeEventListener("tenantChanged", handler);
+  }, [loadData]);
+
+  // Silent auto-refresh every 45 seconds
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadData(true);
+    }, COURIER_AUTO_REFRESH_MS);
+    return () => clearInterval(interval);
   }, [loadData]);
 
   const handleViewShipment = (shipment: CourierShipment) => {
@@ -212,57 +228,57 @@ export default function CouriersPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/couriers/settlements"
-            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
-          >
-            <Banknote className="w-3.5 h-3.5 text-emerald-500" />
-            Settlements
-          </Link>
+        <div className="flex flex-col items-start lg:items-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/couriers/settlements"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+            >
+              <Banknote className="w-3.5 h-3.5 text-emerald-500" />
+              Settlements
+            </Link>
 
-          <Link
-            href="/couriers/analytics"
-            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
-          >
-            <BarChart3 className="w-3.5 h-3.5 text-indigo-500" />
-            Analytics
-          </Link>
+            <Link
+              href="/couriers/analytics"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-indigo-500" />
+              Analytics
+            </Link>
 
-          <Link
-            href="/settings/couriers"
-            className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
-          >
-            <Settings2 className="w-3.5 h-3.5 text-slate-500" />
-            API Settings
-          </Link>
+            <Link
+              href="/settings/couriers"
+              className="px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-slate-500" />
+              API Settings
+            </Link>
 
-          <button
-            type="button"
-            onClick={handlePollECourier}
-            disabled={polling}
-            className="px-3 py-2 rounded-xl text-xs font-bold border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1.5 disabled:opacity-50"
-            title="Poll eCourier API for active parcels"
-          >
-            <Radio className={`w-3.5 h-3.5 ${polling ? "animate-pulse" : ""}`} />
-            {polling ? "Polling..." : "Sync eCourier"}
-          </button>
+            <button
+              type="button"
+              onClick={handlePollECourier}
+              disabled={polling}
+              className="px-3 py-2 rounded-xl text-xs font-bold border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              title="Poll eCourier API for active parcels"
+            >
+              <Radio className={`w-3.5 h-3.5 ${polling ? "animate-pulse" : ""}`} />
+              {polling ? "Polling..." : "Sync eCourier"}
+            </button>
 
-          <button
-            onClick={() => loadData()}
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-            title="Refresh Deliveries"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
+            <button
+              onClick={() => setIsConfigModalOpen(true)}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all shadow-md shadow-indigo-500/20 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Key className="w-4 h-4" />
+              Connect Courier API
+            </button>
+          </div>
 
-          <button
-            onClick={() => setIsConfigModalOpen(true)}
-            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all shadow-md shadow-indigo-500/20 flex items-center gap-1.5"
-          >
-            <Key className="w-4 h-4" />
-            Connect Courier API
-          </button>
+          <AutoSyncTimestamp
+            lastUpdatedAt={lastUpdatedAt}
+            nextUpdateAt={nextUpdateAt}
+            isUpdating={loading}
+          />
         </div>
       </div>
 
