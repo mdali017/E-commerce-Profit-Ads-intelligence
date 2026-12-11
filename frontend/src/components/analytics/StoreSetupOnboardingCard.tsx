@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { IntegrationStatus } from "@/types";
+import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
 import {
   Sparkles,
   Globe,
@@ -20,6 +21,7 @@ import {
 
 interface StoreSetupOnboardingCardProps {
   integrations?: IntegrationStatus;
+  loading?: boolean;
   onConnectStore: () => void;
   onConnectMetaAds: () => void;
   onConnectCourier: () => void;
@@ -28,12 +30,45 @@ interface StoreSetupOnboardingCardProps {
 
 export function StoreSetupOnboardingCard({
   integrations,
+  loading = false,
   onConnectStore,
   onConnectMetaAds,
   onConnectCourier,
   onAddProductCost,
 }: StoreSetupOnboardingCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
+
+  if (loading && !integrations) {
+    return (
+      <div className="rounded-2xl border border-emerald-500/25 bg-gradient-to-r from-white via-emerald-50/15 to-teal-50/20 dark:from-slate-900 dark:via-slate-900/95 dark:to-emerald-950/20 p-5 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center space-x-3.5">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white flex items-center justify-center shadow-sm shrink-0">
+            <Zap className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight">
+                Store Setup &amp; Instant Live Data Sync Hub
+              </h2>
+              <MetricValueLoader width="w-20" height="h-4" tone="emerald" className="rounded-full" />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Connect your Store, Meta Ads, Courier, and Product Costs for live profit reconciliation.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-semibold">Setup Progress:</span>
+            <MetricValueLoader width="w-28" height="h-4" tone="emerald" />
+          </div>
+          <div className="w-full sm:w-44 h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+            <div className="h-full w-1/2 bg-emerald-500/40 animate-pulse rounded-full" />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const storeConnected = integrations?.store_connected ?? false;
   const metaConnected = integrations?.meta_ads_connected ?? false;

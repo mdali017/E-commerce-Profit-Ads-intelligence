@@ -1,6 +1,7 @@
 "use client";
 
 import { AdsKPIStats } from "@/types";
+import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
 import {
   DollarSign,
   TrendingUp,
@@ -16,18 +17,7 @@ interface AdsStatsProps {
 }
 
 export function AdsStats({ stats }: AdsStatsProps) {
-  if (!stats) {
-    return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
-        {[1, 2, 3, 4].map((i) => (
-          <div
-            key={i}
-            className="h-28 rounded-2xl bg-slate-100 dark:bg-slate-800/60"
-          />
-        ))}
-      </div>
-    );
-  }
+  const isBusy = !stats;
 
   const formatCurrency = (amount: number) => {
     return `৳${Number(amount || 0).toLocaleString("en-BD", {
@@ -36,10 +26,14 @@ export function AdsStats({ stats }: AdsStatsProps) {
     })}`;
   };
 
-  const isInflated = stats.meta_claimed_roas > stats.actual_delivered_roas && stats.actual_delivered_roas > 0;
-  const inflationGap = isInflated
-    ? (((stats.meta_claimed_roas - stats.actual_delivered_roas) / stats.actual_delivered_roas) * 100).toFixed(0)
-    : 0;
+  const isInflated =
+    !!stats &&
+    stats.meta_claimed_roas > stats.actual_delivered_roas &&
+    stats.actual_delivered_roas > 0;
+  const inflationGap =
+    isInflated && stats
+      ? (((stats.meta_claimed_roas - stats.actual_delivered_roas) / stats.actual_delivered_roas) * 100).toFixed(0)
+      : 0;
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -53,17 +47,30 @@ export function AdsStats({ stats }: AdsStatsProps) {
             <DollarSign className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline gap-2">
-          <span className="text-2xl font-bold text-slate-900 dark:text-white">
-            {formatCurrency(stats.total_spend)}
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            ({stats.total_clicks.toLocaleString()} clicks)
-          </span>
+        <div className="mt-3 flex items-baseline gap-2 min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-24" height="h-7" />
+              <MetricValueLoader width="w-16" height="h-3.5" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-slate-900 dark:text-white">
+                {formatCurrency(stats.total_spend)}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                ({stats.total_clicks.toLocaleString()} clicks)
+              </span>
+            </>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex justify-between">
-          <span>Avg CPC: ৳{Number(stats.average_cpc).toFixed(2)}</span>
-          <span>CTR: {stats.average_ctr}%</span>
+          <span className="flex items-center gap-1">
+            Avg CPC: {isBusy ? <MetricValueLoader width="w-10" height="h-3" /> : `৳${Number(stats.average_cpc).toFixed(2)}`}
+          </span>
+          <span className="flex items-center gap-1">
+            CTR: {isBusy ? <MetricValueLoader width="w-8" height="h-3" /> : `${stats.average_ctr}%`}
+          </span>
         </div>
       </div>
 
@@ -85,15 +92,23 @@ export function AdsStats({ stats }: AdsStatsProps) {
         <div className="mt-3 flex items-baseline justify-between">
           <div>
             <div className="text-xs text-slate-400">Actual Delivered:</div>
-            <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-              {stats.actual_delivered_roas}x
-            </span>
+            {isBusy ? (
+              <MetricValueLoader width="w-14" height="h-7" tone="emerald" className="mt-0.5" />
+            ) : (
+              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                {stats.actual_delivered_roas}x
+              </span>
+            )}
           </div>
           <div className="text-right">
             <div className="text-[11px] text-slate-400">Meta Claimed:</div>
-            <span className="text-base font-bold text-slate-400 line-through">
-              {stats.meta_claimed_roas}x
-            </span>
+            {isBusy ? (
+              <MetricValueLoader width="w-10" height="h-5" className="mt-0.5" />
+            ) : (
+              <span className="text-base font-bold text-slate-400 line-through">
+                {stats.meta_claimed_roas}x
+              </span>
+            )}
           </div>
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
@@ -111,13 +126,22 @@ export function AdsStats({ stats }: AdsStatsProps) {
             <Percent className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-            {stats.blended_poas}x
-          </span>
-          <span className="text-xs px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold">
-            {stats.blended_poas >= 1.0 ? "Profitable" : "Losing Money"}
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-14" height="h-7" tone="emerald" />
+              <MetricValueLoader width="w-16" height="h-4" tone="emerald" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                {stats.blended_poas}x
+              </span>
+              <span className="text-xs px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold">
+                {stats.blended_poas >= 1.0 ? "Profitable" : "Losing Money"}
+              </span>
+            </>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
           Gross Profit ÷ Ad Spend (Real cash margin)
@@ -134,16 +158,30 @@ export function AdsStats({ stats }: AdsStatsProps) {
             <ShieldCheck className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <span className="text-2xl font-bold text-slate-900 dark:text-white">
-            {formatCurrency(stats.actual_delivered_revenue)}
-          </span>
-          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {stats.delivered_orders} orders
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-24" height="h-7" />
+              <MetricValueLoader width="w-14" height="h-3.5" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-slate-900 dark:text-white">
+                {formatCurrency(stats.actual_delivered_revenue)}
+              </span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {stats.delivered_orders} orders
+              </span>
+            </>
+          )}
         </div>
-        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Delivery rate: {stats.delivery_rate_percent}% ({stats.returned_orders} returned)
+        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+          <span>Delivery rate:</span>
+          {isBusy ? (
+            <MetricValueLoader width="w-20" height="h-3" />
+          ) : (
+            <span>{stats.delivery_rate_percent}% ({stats.returned_orders} returned)</span>
+          )}
         </div>
       </div>
     </div>

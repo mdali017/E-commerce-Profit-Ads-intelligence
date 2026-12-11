@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { CourierKPIStats } from "@/types";
+import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
 import {
   Truck,
   DollarSign,
@@ -22,18 +23,7 @@ export function CourierStats({
   selectedStatus,
   onSelectStatus,
 }: CourierStatsProps) {
-  if (!stats) {
-    return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
-        {[1, 2, 3, 4].map((i) => (
-          <div
-            key={i}
-            className="h-28 rounded-2xl bg-slate-100 dark:bg-slate-800/60"
-          />
-        ))}
-      </div>
-    );
-  }
+  const isBusy = !stats;
 
   const formatCurrency = (amount: number) => {
     return `৳${Number(amount || 0).toLocaleString("en-BD", {
@@ -61,16 +51,27 @@ export function CourierStats({
             <Truck className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline gap-2">
-          <span className="text-2xl font-bold text-slate-900 dark:text-white">
-            {stats.in_transit_count}
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            of {stats.total_shipments} total parcels
-          </span>
+        <div className="mt-3 flex items-baseline gap-2 min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-12" height="h-7" />
+              <MetricValueLoader width="w-20" height="h-3.5" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-slate-900 dark:text-white">
+                {stats.in_transit_count}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                of {stats.total_shipments} total parcels
+              </span>
+            </>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex justify-between">
-          <span>Booked: {stats.booked_count}</span>
+          <span className="flex items-center gap-1">
+            Booked: {isBusy ? <MetricValueLoader width="w-6" height="h-3" /> : stats.booked_count}
+          </span>
           <span className="text-indigo-600 dark:text-indigo-400 font-medium">
             View active
           </span>
@@ -94,19 +95,28 @@ export function CourierStats({
             <Percent className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-            {stats.delivery_success_rate}%
-          </span>
-          <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-            {stats.delivered_count} delivered
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-16" height="h-7" tone="emerald" />
+              <MetricValueLoader width="w-16" height="h-4" tone="emerald" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                {stats.delivery_success_rate}%
+              </span>
+              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                {stats.delivered_count} delivered
+              </span>
+            </>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between">
-          <span>
-            Return: {stats.return_rate}% ({stats.returned_count})
+          <span className="flex items-center gap-1">
+            Return: {isBusy ? <MetricValueLoader width="w-14" height="h-3" /> : `${stats.return_rate}% (${stats.returned_count})`}
           </span>
-          {stats.avg_delivery_hours !== null && stats.avg_delivery_hours !== undefined && (
+          {!isBusy && stats.avg_delivery_hours !== null && stats.avg_delivery_hours !== undefined && (
             <span className="flex items-center gap-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
               <Clock className="w-3 h-3" />
               {stats.avg_delivery_hours}h avg
@@ -125,16 +135,26 @@ export function CourierStats({
             <DollarSign className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <span className="text-2xl font-bold text-slate-900 dark:text-white">
-            {formatCurrency(stats.total_collected_amount)}
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            of {formatCurrency(stats.total_cod_amount)}
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-24" height="h-7" />
+              <MetricValueLoader width="w-14" height="h-3.5" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-slate-900 dark:text-white">
+                {formatCurrency(stats.total_collected_amount)}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                of {formatCurrency(stats.total_cod_amount)}
+              </span>
+            </>
+          )}
         </div>
-        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Courier Charges: {formatCurrency(stats.total_courier_charges)}
+        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+          <span>Courier Charges:</span>
+          {isBusy ? <MetricValueLoader width="w-14" height="h-3" /> : <span>{formatCurrency(stats.total_courier_charges)}</span>}
         </div>
       </div>
 
@@ -151,10 +171,14 @@ export function CourierStats({
             <TrendingUp className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <span className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-            {formatCurrency(stats.unsettled_balance)}
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <MetricValueLoader width="w-24" height="h-7" tone="amber" />
+          ) : (
+            <span className="text-2xl font-bold text-amber-600 dark:text-amber-400">
+              {formatCurrency(stats.unsettled_balance)}
+            </span>
+          )}
           <span className="text-xs font-semibold text-amber-700 dark:text-amber-400 flex items-center gap-0.5 group-hover:underline">
             Reconcile <ArrowUpRight className="w-3.5 h-3.5" />
           </span>

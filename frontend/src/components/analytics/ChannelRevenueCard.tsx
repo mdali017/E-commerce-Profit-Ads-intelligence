@@ -2,15 +2,18 @@
 
 import React from "react";
 import { SourceRevenueItem } from "@/types";
+import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
 import { ShoppingBag, Globe, Share2, Smartphone } from "lucide-react";
 
 interface ChannelRevenueCardProps {
   sources: SourceRevenueItem[];
+  loading?: boolean;
   currency?: string;
 }
 
 export function ChannelRevenueCard({
   sources,
+  loading = false,
   currency = "৳",
 }: ChannelRevenueCardProps) {
   const getIcon = (source: string) => {
@@ -29,15 +32,31 @@ export function ChannelRevenueCard({
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
           <ShoppingBag className="w-4 h-4 text-emerald-500" />
-          <span>Sales Channels & Source Revenue</span>
+          <span>Sales Channels &amp; Source Revenue</span>
         </h3>
-        <span className="text-xs text-slate-400">
-          Total Channels: {sources.length}
+        <span className="text-xs text-slate-400 flex items-center gap-1">
+          <span>Total Channels:</span>
+          {loading ? <MetricValueLoader width="w-5" height="h-3.5" /> : <span>{sources.length}</span>}
         </span>
       </div>
 
       <div className="space-y-3">
-        {sources.length > 0 ? (
+        {loading ? (
+          [1, 2].map((i) => (
+            <div key={i} className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <MetricValueLoader width="w-24" height="h-3.5" />
+                <MetricValueLoader width="w-20" height="h-3.5" />
+              </div>
+              <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div className={`h-full bg-emerald-500/35 animate-pulse rounded-full ${i === 1 ? "w-2/3" : "w-1/3"}`} />
+              </div>
+              <div className="flex justify-end">
+                <MetricValueLoader width="w-12" height="h-2.5" />
+              </div>
+            </div>
+          ))
+        ) : sources.length > 0 ? (
           sources.map((item) => (
             <div key={item.source} className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">

@@ -1,6 +1,7 @@
 "use client";
 
 import { OrderKPIStats } from "@/types";
+import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
 import {
   ShoppingBag,
   Clock,
@@ -22,18 +23,7 @@ export function OrderStats({
   selectedStatus,
   onSelectStatus,
 }: OrderStatsProps) {
-  if (!stats) {
-    return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 animate-pulse">
-        {[1, 2, 3, 4].map((i) => (
-          <div
-            key={i}
-            className="h-28 rounded-2xl bg-slate-100 dark:bg-slate-800/60"
-          />
-        ))}
-      </div>
-    );
-  }
+  const isBusy = !stats;
 
   const formatCurrency = (amount: number) => {
     return `৳${Number(amount || 0).toLocaleString("en-BD", {
@@ -43,7 +33,7 @@ export function OrderStats({
   };
 
   const marginPercent =
-    stats.total_revenue > 0
+    stats && stats.total_revenue > 0
       ? ((stats.total_gross_profit / stats.total_revenue) * 100).toFixed(1)
       : "0.0";
 
@@ -66,13 +56,22 @@ export function OrderStats({
             <ShoppingBag className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline gap-2">
-          <span className="text-2xl font-bold text-slate-900 dark:text-white">
-            {stats.total_orders}
-          </span>
-          <span className="text-xs text-slate-500 dark:text-slate-400">
-            (AOV: {formatCurrency(stats.average_order_value)})
-          </span>
+        <div className="mt-3 flex items-baseline gap-2 min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-14" height="h-7" />
+              <MetricValueLoader width="w-20" height="h-3.5" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-slate-900 dark:text-white">
+                {stats.total_orders}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                (AOV: {formatCurrency(stats.average_order_value)})
+              </span>
+            </>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
           Click to view all orders
@@ -91,7 +90,7 @@ export function OrderStats({
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
             Pending Confirmation
-            {stats.pending_orders > 0 && (
+            {stats && stats.pending_orders > 0 && (
               <span className="relative flex h-2 w-2">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
@@ -102,16 +101,26 @@ export function OrderStats({
             <Clock className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline gap-2">
-          <span className="text-2xl font-bold text-amber-600 dark:text-amber-400">
-            {stats.pending_orders}
-          </span>
+        <div className="mt-3 flex items-baseline gap-2 min-h-8">
+          {isBusy ? (
+            <MetricValueLoader width="w-12" height="h-7" tone="amber" />
+          ) : (
+            <span className="text-2xl font-bold text-amber-600 dark:text-amber-400">
+              {stats.pending_orders}
+            </span>
+          )}
           <span className="text-xs text-slate-500 dark:text-slate-400">
             need call verification
           </span>
         </div>
         <div className="mt-2 text-xs text-amber-600/80 dark:text-amber-400/80 font-medium">
-          {stats.pending_orders > 0 ? "⚡ Action required by operator" : "All orders confirmed"}
+          {isBusy ? (
+            <MetricValueLoader width="w-32" height="h-3" />
+          ) : stats.pending_orders > 0 ? (
+            "⚡ Action required by operator"
+          ) : (
+            "All orders confirmed"
+          )}
         </div>
       </div>
 
@@ -132,21 +141,38 @@ export function OrderStats({
             <Truck className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900 dark:text-white">
-              {stats.in_courier_orders}
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              ({stats.delivered_orders} delivered)
-            </span>
-          </div>
-          <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-            {stats.delivery_rate_percent}% rate
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <>
+              <div className="flex items-center gap-2">
+                <MetricValueLoader width="w-12" height="h-7" />
+                <MetricValueLoader width="w-16" height="h-3.5" />
+              </div>
+              <MetricValueLoader width="w-12" height="h-3.5" tone="emerald" />
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 dark:text-white">
+                  {stats.in_courier_orders}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  ({stats.delivered_orders} delivered)
+                </span>
+              </div>
+              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                {stats.delivery_rate_percent}% rate
+              </span>
+            </>
+          )}
         </div>
-        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Return rate: {stats.return_rate_percent}% ({stats.returned_orders} returned)
+        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+          <span>Return rate:</span>
+          {isBusy ? (
+            <MetricValueLoader width="w-20" height="h-3" />
+          ) : (
+            <span>{stats.return_rate_percent}% ({stats.returned_orders} returned)</span>
+          )}
         </div>
       </div>
 
@@ -160,17 +186,30 @@ export function OrderStats({
             <TrendingUp className="w-5 h-5" />
           </div>
         </div>
-        <div className="mt-3 flex items-baseline justify-between">
-          <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-            {formatCurrency(stats.total_gross_profit)}
-          </span>
-          <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold">
-            {marginPercent}% margin
-          </span>
+        <div className="mt-3 flex items-baseline justify-between min-h-8">
+          {isBusy ? (
+            <>
+              <MetricValueLoader width="w-24" height="h-7" tone="emerald" />
+              <MetricValueLoader width="w-16" height="h-4" tone="emerald" className="rounded-full" />
+            </>
+          ) : (
+            <>
+              <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                {formatCurrency(stats.total_gross_profit)}
+              </span>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold">
+                {marginPercent}% margin
+              </span>
+            </>
+          )}
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex justify-between">
-          <span>Revenue: {formatCurrency(stats.total_revenue)}</span>
-          <span>COGS: {formatCurrency(stats.total_cogs)}</span>
+          <span className="flex items-center gap-1">
+            Revenue: {isBusy ? <MetricValueLoader width="w-12" height="h-3" /> : formatCurrency(stats.total_revenue)}
+          </span>
+          <span className="flex items-center gap-1">
+            COGS: {isBusy ? <MetricValueLoader width="w-12" height="h-3" /> : formatCurrency(stats.total_cogs)}
+          </span>
         </div>
       </div>
     </div>

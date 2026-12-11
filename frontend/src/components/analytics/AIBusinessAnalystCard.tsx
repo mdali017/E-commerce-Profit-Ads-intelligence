@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { AIBriefing } from "@/types";
+import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
 import {
   Sparkles,
   RefreshCw,
@@ -16,12 +17,14 @@ import {
 
 interface AIBusinessAnalystCardProps {
   briefing: AIBriefing | null;
+  loading?: boolean;
   isGenerating: boolean;
   onRegenerate: () => Promise<void>;
 }
 
 export function AIBusinessAnalystCard({
   briefing,
+  loading = false,
   isGenerating,
   onRegenerate,
 }: AIBusinessAnalystCardProps) {
@@ -66,17 +69,21 @@ export function AIBusinessAnalystCard({
           {/* Health Score Pill */}
           <div className="flex items-center space-x-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800">
             <span className="text-xs text-slate-500 font-medium">Business Health:</span>
-            <span
-              className={`text-sm font-black ${
-                isGoodHealth
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : isModerateHealth
-                  ? "text-amber-600 dark:text-amber-400"
-                  : "text-rose-600 dark:text-rose-400"
-              }`}
-            >
-              {healthScore}/100
-            </span>
+            {loading && !briefing ? (
+              <MetricValueLoader width="w-12" height="h-4" tone="purple" />
+            ) : (
+              <span
+                className={`text-sm font-black ${
+                  isGoodHealth
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : isModerateHealth
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-rose-600 dark:text-rose-400"
+                }`}
+              >
+                {healthScore}/100
+              </span>
+            )}
           </div>
 
           <button
@@ -107,11 +114,22 @@ export function AIBusinessAnalystCard({
             <span>Key Diagnostic Findings</span>
           </span>
           <div className="space-y-2">
-            {briefing?.key_findings && briefing.key_findings.length > 0 ? (
+            {loading && !briefing ? (
+              <div className="space-y-2">
+                <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-800/60 flex items-center gap-2.5">
+                  <MetricValueLoader width="w-4" height="h-4" className="rounded-full shrink-0" />
+                  <MetricValueLoader width="w-4/5" height="h-3.5" />
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-800/60 flex items-center gap-2.5">
+                  <MetricValueLoader width="w-4" height="h-4" className="rounded-full shrink-0" />
+                  <MetricValueLoader width="w-2/3" height="h-3.5" />
+                </div>
+              </div>
+            ) : briefing?.key_findings && briefing.key_findings.length > 0 ? (
               briefing.key_findings.map((finding, idx) => (
                 <div
                   key={idx}
-                  className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-850/60 text-xs text-slate-700 dark:text-slate-300 flex items-start space-x-2.5"
+                  className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-800/60 text-xs text-slate-700 dark:text-slate-300 flex items-start space-x-2.5"
                 >
                   <span className="w-4 h-4 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
                     {idx + 1}
@@ -134,7 +152,18 @@ export function AIBusinessAnalystCard({
             <span>Actionable Decisions & Next Steps</span>
           </span>
           <div className="space-y-2">
-            {briefing?.action_items && briefing.action_items.length > 0 ? (
+            {loading && !briefing ? (
+              <div className="space-y-2">
+                <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-800/60 flex items-center gap-2.5">
+                  <MetricValueLoader width="w-4" height="h-4" className="shrink-0" />
+                  <MetricValueLoader width="w-4/5" height="h-3.5" />
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-800/60 flex items-center gap-2.5">
+                  <MetricValueLoader width="w-4" height="h-4" className="shrink-0" />
+                  <MetricValueLoader width="w-3/5" height="h-3.5" />
+                </div>
+              </div>
+            ) : briefing?.action_items && briefing.action_items.length > 0 ? (
               briefing.action_items.map((action, idx) => {
                 const done = completedItems.includes(idx);
                 return (
@@ -144,7 +173,7 @@ export function AIBusinessAnalystCard({
                     className={`p-3 rounded-xl border cursor-pointer transition-colors flex items-start space-x-2.5 ${
                       done
                         ? "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 opacity-60"
-                        : "bg-white dark:bg-slate-850/60 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+                        : "bg-white dark:bg-slate-800/60 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
                     }`}
                   >
                     <input
