@@ -1,4 +1,5 @@
 import { apiClient } from "./api";
+import { authStorage } from "./auth";
 import {
   Product,
   ProductCreateInput,
@@ -7,7 +8,14 @@ import {
   BulkCostItem,
   BulkCostUploadResult,
   ProductVariant,
+  WooCommerceProductSyncResponse,
+  BulkMarginRuleRequest,
+  BulkMarginRuleResponse,
+  OrderCatalogBootstrapResponse,
 } from "@/types";
+
+const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
 export interface ProductFilterParams {
   search?: string;
@@ -80,12 +88,79 @@ export const productsApi = {
     });
   },
 
-  async bulkUploadCosts(items: BulkCostItem[]): Promise<BulkCostUploadResult> {
+  async bulkUploadCosts(
+    items: BulkCostItem[],
+    autoBackfillOrders = true
+  ): Promise<BulkCostUploadResult> {
     return apiClient<BulkCostUploadResult>("/products/bulk/costs", {
       method: "POST",
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ items, auto_backfill_orders: autoBackfillOrders }),
       requiresTenant: true,
     });
+  },
+
+  async syncFromWooCommerce(options?: {
+    include_variations?: boolean;
+    auto_backfill_orders?: boolean;
+    max_pages?: number;
+  }): Promise<WooCommerceProductSyncResponse> {
+    return apiClient<WooCommerceProductSyncResponse>("/products/sync/woocommerce", {
+      method: "POST",
+      body: JSON.stringify({
+        include_variations: options?.include_variations ?? true,
+        auto_backfill_orders: options?.auto_backfill_orders ?? true,
+        max_pages: options?.max_pages ?? 20,
+      }),
+      requiresTenant: true,
+    });
+  },
+
+  async importFromOrders(): Promise<OrderCatalogBootstrapResponse> {
+    return apiClient<OrderCatalogBootstrapResponse>("/products/sync/from-orders", {
+      method: "POST",
+      requiresTenant: true,
+    });
+  },
+
+  async applyBulkMarginRule(
+    payload: BulkMarginRuleRequest
+  ): Promise<BulkMarginRuleResponse> {
+    return apiClient<BulkMarginRuleResponse>("/products/bulk/apply-margin-rule", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      requiresTenant: true,
+    });
+  },
+
+  async downloadCostCsv(missingOnly = true): Promise<void> {
+    const token = authStorage.getToken();
+    const tenantId = authStorage.getActiveTenantId();
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    if (tenantId) headers["X-Tenant-Id"] = tenantId;
+
+    const res = await fetch(
+      `${API_BASE_URL}/products/export/cost-template?missing_only=${missingOnly}`,
+      { headers }
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to export CSV (HTTP ${res.status})`);
+    }
+    const csvText = await res.text();
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute(
+      "download",
+      missingOnly
+        ? "profitpulse_missing_costs.csv"
+        : "profitpulse_all_product_costs.csv"
+    );
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   },
 
   async addVariant(productId: string, variant: Partial<ProductVariant>): Promise<ProductVariant> {

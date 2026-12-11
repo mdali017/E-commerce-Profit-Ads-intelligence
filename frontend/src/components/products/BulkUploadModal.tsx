@@ -2,6 +2,7 @@
 
 import { useState, useRef } from "react";
 import { BulkCostItem, BulkCostUploadResult } from "@/types";
+import { productsApi } from "@/lib/products";
 import {
   X,
   UploadCloud,
@@ -11,6 +12,30 @@ import {
   CheckCircle2,
   AlertTriangle,
 } from "lucide-react";
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      result.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
 
 interface BulkUploadModalProps {
   isOpen: boolean;
@@ -35,19 +60,13 @@ export function BulkUploadModal({
 
   if (!isOpen) return null;
 
-  const handleDownloadTemplate = () => {
-    const csvContent =
-      "sku,cost_price,packaging_cost,handling_cost,reason\n" +
-      "POLO-BLK-M,450.00,30.00,10.00,Initial batch\n" +
-      "WATCH-ULTRA,1200.00,45.00,15.00,Supplier import\n";
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", "cost_price_upload_template.csv");
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleDownloadCatalogCsv = async (missingOnly: boolean) => {
+    setError(null);
+    try {
+      await productsApi.downloadCostCsv(missingOnly);
+    } catch (err: any) {
+      setError(err?.message || "Failed to export catalog CSV.");
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -68,11 +87,12 @@ export function BulkUploadModal({
           return;
         }
 
-        const headers = lines[0]
-          .split(",")
-          .map((h) => h.trim().toLowerCase().replace(/['"]/g, ""));
+        const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
 
         const skuIdx = headers.findIndex((h) => h === "sku" || h === "product_sku");
+        const nameIdx = headers.findIndex(
+          (h) => h === "product_name" || h === "name" || h === "title"
+        );
         const costIdx = headers.findIndex(
           (h) => h === "cost_price" || h === "cost" || h === "cogs" || h === "unit_cost"
         );
@@ -84,22 +104,24 @@ export function BulkUploadModal({
         );
         const rsnIdx = headers.findIndex((h) => h === "reason" || h === "note");
 
-        if (skuIdx === -1 || costIdx === -1) {
+        if ((skuIdx === -1 && nameIdx === -1) || costIdx === -1) {
           setError(
-            "CSV must contain at least 'sku' and 'cost_price' columns. Download the template for the exact format."
+            "CSV must contain 'cost_price' plus 'sku' or 'product_name'. Export your catalog CSV above for the exact format."
           );
           return;
         }
 
         const items: BulkCostItem[] = [];
         for (let i = 1; i < lines.length; i++) {
-          const row = lines[i].split(",").map((c) => c.trim().replace(/['"]/g, ""));
-          const sku = row[skuIdx];
+          const row = parseCsvLine(lines[i]);
+          const sku = skuIdx !== -1 ? row[skuIdx] : "";
+          const pname = nameIdx !== -1 ? row[nameIdx] : "";
           const costVal = parseFloat(row[costIdx]);
 
-          if (sku && !isNaN(costVal) && costVal > 0) {
+          if ((sku || pname) && !isNaN(costVal) && costVal > 0) {
             items.push({
-              sku: sku.trim(),
+              sku: sku || undefined,
+              product_name: pname || undefined,
               cost_price: costVal,
               packaging_cost: pkgIdx !== -1 && !isNaN(parseFloat(row[pkgIdx])) ? parseFloat(row[pkgIdx]) : undefined,
               handling_cost: hndIdx !== -1 && !isNaN(parseFloat(row[hndIdx])) ? parseFloat(row[hndIdx]) : undefined,
@@ -194,13 +216,22 @@ export function BulkUploadModal({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 text-center">
+              <div className="grid grid-cols-3 gap-3 text-center">
                 <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
                   <span className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
                     {result.updated_count}
                   </span>
                   <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                    Products/Variants Updated
+                    Products Updated
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800">
+                  <span className="text-xl font-bold text-blue-600 dark:text-blue-400">
+                    {result.orders_recalculated ?? 0}
+                  </span>
+                  <p className="text-[11px] text-blue-700 dark:text-blue-300 mt-0.5">
+                    Orders Recalculated
                   </p>
                 </div>
 
@@ -252,18 +283,28 @@ export function BulkUploadModal({
           {/* Upload Area (If no results yet) */}
           {!result && (
             <>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-slate-500">
-                  Need the right format?
+                  Export your real products, fill costs in Excel, then re-upload:
                 </span>
-                <button
-                  type="button"
-                  onClick={handleDownloadTemplate}
-                  className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download Sample CSV
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCatalogCsv(true)}
+                    className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Missing-Cost CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadCatalogCsv(false)}
+                    className="text-xs text-slate-500 dark:text-slate-400 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export All
+                  </button>
+                </div>
               </div>
 
               {parsedItems.length === 0 ? (
@@ -317,7 +358,7 @@ export function BulkUploadModal({
                         {parsedItems.slice(0, 10).map((row, idx) => (
                           <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                             <td className="px-3 py-1.5 font-mono text-slate-900 dark:text-white">
-                              {row.sku}
+                              {row.sku || row.product_name}
                             </td>
                             <td className="px-3 py-1.5 font-semibold text-slate-900 dark:text-white">
                               ৳{row.cost_price.toFixed(2)}

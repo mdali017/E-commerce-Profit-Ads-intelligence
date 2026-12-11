@@ -90,6 +90,8 @@ export interface Product {
   has_cost: boolean;
   unit_gross_profit?: number | null;
   margin_percentage?: number | null;
+  sold_units?: number;
+  order_count?: number;
   variants?: ProductVariant[];
   cost_history?: ProductCostHistory[];
   created_at: string;
@@ -130,7 +132,8 @@ export interface CostCoverageStats {
 }
 
 export interface BulkCostItem {
-  sku: string;
+  sku?: string;
+  product_name?: string;
   cost_price: number;
   packaging_cost?: number;
   handling_cost?: number;
@@ -140,7 +143,43 @@ export interface BulkCostItem {
 export interface BulkCostUploadResult {
   updated_count: number;
   failed_count: number;
+  orders_recalculated?: number;
   errors: { sku: string; error: string }[];
+}
+
+export interface WooCommerceProductSyncResponse {
+  mode: string;
+  store_url: string;
+  fetched_products: number;
+  created_products: number;
+  updated_products: number;
+  synced_variants: number;
+  costs_auto_detected: number;
+  orders_recalculated: number;
+  message: string;
+}
+
+export interface BulkMarginRuleRequest {
+  cost_percent_of_price: number;
+  packaging_cost?: number;
+  handling_cost?: number;
+  only_missing_cost?: boolean;
+  category?: string;
+  reason?: string;
+  auto_backfill_orders?: boolean;
+}
+
+export interface BulkMarginRuleResponse {
+  updated_count: number;
+  skipped_count: number;
+  orders_recalculated: number;
+  message: string;
+}
+
+export interface OrderCatalogBootstrapResponse {
+  created_products: number;
+  existing_matched: number;
+  message: string;
 }
 
 // ==========================================

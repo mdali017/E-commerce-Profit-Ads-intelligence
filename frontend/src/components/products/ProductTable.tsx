@@ -12,6 +12,9 @@ import {
   Trash2,
   ArrowUpDown,
   Layers,
+  Check,
+  X,
+  Flame,
 } from "lucide-react";
 
 interface ProductTableProps {
@@ -27,6 +30,7 @@ interface ProductTableProps {
   onOpenAuditModal: (product: Product) => void;
   onOpenEditModal: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
+  onInlineUpdateCost?: (productId: string, newCost: number) => Promise<void>;
 }
 
 export function ProductTable({
@@ -42,8 +46,38 @@ export function ProductTable({
   onOpenAuditModal,
   onOpenEditModal,
   onDeleteProduct,
+  onInlineUpdateCost,
 }: ProductTableProps) {
-  const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineCostVal, setInlineCostVal] = useState<string>("");
+  const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
+
+  const startInlineEdit = (product: Product) => {
+    setInlineEditId(product.id);
+    setInlineCostVal(
+      product.cost_price !== null && product.cost_price !== undefined
+        ? String(Number(product.cost_price))
+        : ""
+    );
+  };
+
+  const commitInlineEdit = async (product: Product) => {
+    if (!onInlineUpdateCost) return;
+    const parsed = parseFloat(inlineCostVal);
+    if (isNaN(parsed) || parsed < 0) {
+      setInlineEditId(null);
+      return;
+    }
+    setSavingInlineId(product.id);
+    try {
+      await onInlineUpdateCost(product.id, parsed);
+      setInlineEditId(null);
+    } catch (err) {
+      console.error("Inline cost update failed:", err);
+    } finally {
+      setSavingInlineId(null);
+    }
+  };
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
@@ -167,14 +201,37 @@ export function ProductTable({
                     {/* Product Name & Category */}
                     <td className="px-5 py-3.5">
                       <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 font-bold text-xs uppercase shrink-0">
-                          {product.name.slice(0, 2)}
-                        </div>
+                        {product.image_url ? (
+                          <img
+                            src={product.image_url}
+                            alt={product.name}
+                            className="w-9 h-9 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 font-bold text-xs uppercase shrink-0">
+                            {product.name.slice(0, 2)}
+                          </div>
+                        )}
                         <div>
-                          <span className="font-semibold text-slate-900 dark:text-white block text-sm">
-                            {product.name}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-slate-900 dark:text-white text-sm">
+                              {product.name}
+                            </span>
+                            {(product.order_count ?? 0) > 0 && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                  !hasCost
+                                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800"
+                                    : "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                                }`}
+                                title={`Sold ${product.sold_units ?? 0} units across ${product.order_count} orders`}
+                              >
+                                <Flame className="w-2.5 h-2.5" />
+                                {product.order_count} {product.order_count === 1 ? "order" : "orders"}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] text-slate-400 block">
                             {product.category || "Uncategorized"}
                           </span>
                         </div>
@@ -197,26 +254,79 @@ export function ProductTable({
                       ৳{Number(product.regular_price).toFixed(2)}
                     </td>
 
-                    {/* Cost Price / Missing Warning */}
+                    {/* Cost Price / Inline Quick-Edit */}
                     <td className="px-4 py-3.5">
-                      {hasCost ? (
-                        <div>
-                          <span className="font-semibold text-slate-900 dark:text-white">
+                      {inlineEditId === product.id ? (
+                        <div className="flex items-center gap-1">
+                          <div className="relative">
+                            <span className="absolute left-2 top-1.5 text-[11px] text-slate-400">৳</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              autoFocus
+                              value={inlineCostVal}
+                              onChange={(e) => setInlineCostVal(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  commitInlineEdit(product);
+                                } else if (e.key === "Escape") {
+                                  setInlineEditId(null);
+                                }
+                              }}
+                              disabled={savingInlineId === product.id}
+                              placeholder="0.00"
+                              className="w-24 pl-5 pr-2 py-1 rounded-lg border border-blue-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-blue-500/30"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => commitInlineEdit(product)}
+                            disabled={savingInlineId === product.id}
+                            title="Save Cost (Enter)"
+                            className="p-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setInlineEditId(null)}
+                            title="Cancel (Esc)"
+                            className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : hasCost ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onInlineUpdateCost ? startInlineEdit(product) : onOpenAuditModal(product)
+                          }
+                          title="Click to quick-edit cost inline"
+                          className="text-left group cursor-pointer"
+                        >
+                          <span className="font-semibold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 inline-flex items-center gap-1 transition-colors">
                             ৳{costVal.toFixed(2)}
+                            <Edit2 className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity text-blue-500" />
                           </span>
                           {(Number(product.packaging_cost) > 0 || Number(product.handling_cost) > 0) && (
                             <span className="text-[10px] text-slate-400 block">
                               +৳{(Number(product.packaging_cost) + Number(product.handling_cost)).toFixed(2)} pkg
                             </span>
                           )}
-                        </div>
+                        </button>
                       ) : (
                         <button
-                          onClick={() => onOpenAuditModal(product)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 font-semibold text-[11px] hover:bg-rose-100 dark:hover:bg-rose-900/80 transition-colors"
+                          type="button"
+                          onClick={() =>
+                            onInlineUpdateCost ? startInlineEdit(product) : onOpenAuditModal(product)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 font-semibold text-[11px] hover:bg-rose-100 dark:hover:bg-rose-900/80 transition-colors cursor-pointer"
                         >
                           <AlertTriangle className="w-3 h-3 text-rose-500" />
-                          Set Cost
+                          Quick Set Cost
                         </button>
                       )}
                     </td>

@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useRef } from "react";
 import { analyticsApi } from "@/lib/analytics";
-import { productsApi } from "@/lib/products";
 import { ExecutiveOverviewResponse, AIBriefing } from "@/types";
 import { ExecutiveHeroKPIs } from "@/components/analytics/ExecutiveHeroKPIs";
 import { AIBusinessAnalystCard } from "@/components/analytics/AIBusinessAnalystCard";
@@ -14,7 +13,7 @@ import { StoreSetupOnboardingCard } from "@/components/analytics/StoreSetupOnboa
 import { ConnectMetaModal } from "@/components/ads/ConnectMetaModal";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
 import { WooCommerceSettingsModal } from "@/components/orders/WooCommerceSettingsModal";
-import { AddProductModal } from "@/components/products/AddProductModal";
+import { SmartCogsSetupModal } from "@/components/products/SmartCogsSetupModal";
 import {
   Sparkles,
   Calendar,
@@ -385,12 +384,11 @@ export default function OverviewPage() {
         }}
       />
 
-      <AddProductModal
+      <SmartCogsSetupModal
         isOpen={isProductModalOpen}
+        initialTab="sync"
         onClose={() => setIsProductModalOpen(false)}
-        onSubmit={async (productData) => {
-          await productsApi.createProduct(productData);
-          setIsProductModalOpen(false);
+        onSuccess={() => {
           loadData(dateRange);
         }}
       />

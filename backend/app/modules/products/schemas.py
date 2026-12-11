@@ -103,6 +103,8 @@ class ProductResponse(ProductBase):
     has_cost: bool
     unit_gross_profit: Optional[Decimal] = None
     margin_percentage: Optional[Decimal] = None
+    sold_units: int = 0
+    order_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -131,18 +133,65 @@ class CostCoverageStats(BaseModel):
 # Bulk Cost Upload Schemas
 # ==========================================
 class BulkCostItem(BaseModel):
-    sku: str
-    cost_price: Decimal
-    packaging_cost: Optional[Decimal] = None
-    handling_cost: Optional[Decimal] = None
+    sku: Optional[str] = None
+    product_name: Optional[str] = None
+    cost_price: Decimal = Field(..., ge=0)
+    packaging_cost: Optional[Decimal] = Field(default=None, ge=0)
+    handling_cost: Optional[Decimal] = Field(default=None, ge=0)
     reason: Optional[str] = "Bulk CSV cost upload"
 
 
 class BulkCostUploadRequest(BaseModel):
     items: List[BulkCostItem]
+    auto_backfill_orders: bool = True
 
 
 class BulkCostUploadResult(BaseModel):
     updated_count: int
     failed_count: int
+    orders_recalculated: int = 0
     errors: List[dict] = []
+
+
+# ==========================================
+# Scalable Sync & Bulk Margin Rule Schemas
+# ==========================================
+class WooCommerceProductSyncRequest(BaseModel):
+    include_variations: bool = True
+    auto_backfill_orders: bool = True
+    max_pages: int = Field(default=20, ge=1, le=100)
+
+
+class WooCommerceProductSyncResponse(BaseModel):
+    mode: str
+    store_url: str
+    fetched_products: int
+    created_products: int
+    updated_products: int
+    synced_variants: int
+    costs_auto_detected: int
+    orders_recalculated: int = 0
+    message: str
+
+
+class BulkMarginRuleRequest(BaseModel):
+    cost_percent_of_price: Decimal = Field(..., gt=0, le=100)
+    packaging_cost: Optional[Decimal] = Field(default=None, ge=0)
+    handling_cost: Optional[Decimal] = Field(default=None, ge=0)
+    only_missing_cost: bool = True
+    category: Optional[str] = None
+    reason: Optional[str] = None
+    auto_backfill_orders: bool = True
+
+
+class BulkMarginRuleResponse(BaseModel):
+    updated_count: int
+    skipped_count: int
+    orders_recalculated: int = 0
+    message: str
+
+
+class OrderCatalogBootstrapResponse(BaseModel):
+    created_products: int
+    existing_matched: int
+    message: str

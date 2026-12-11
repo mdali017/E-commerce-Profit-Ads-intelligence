@@ -1,5 +1,6 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -21,6 +22,11 @@ from app.modules.products.schemas import (
     CostCoverageStats,
     BulkCostUploadRequest,
     BulkCostUploadResult,
+    WooCommerceProductSyncRequest,
+    WooCommerceProductSyncResponse,
+    BulkMarginRuleRequest,
+    BulkMarginRuleResponse,
+    OrderCatalogBootstrapResponse,
 )
 from app.modules.products.service import ProductService
 
@@ -111,9 +117,93 @@ async def bulk_upload_costs(
 ):
     """
     Bulk update cost prices via CSV/Excel payload for batch SKU updates.
-    Returns count of updated records and error list for unmatched SKUs.
+    Automatically backfills historical orders and invalidates overview caches.
     """
     return await ProductService.bulk_update_costs(db, context.tenant_id, bulk_in)
+
+
+@router.get(
+    "/export/cost-template",
+    summary="Export Pre-Filled Cost CSV Template",
+)
+async def export_cost_template(
+    missing_only: bool = Query(
+        True,
+        description="If true, export only products missing COGS; if false, export entire catalog.",
+    ),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Download an Excel-ready CSV populated with the tenant's actual catalog products."""
+    csv_body = await ProductService.export_cost_template_csv(
+        db, context.tenant_id, missing_only=missing_only
+    )
+    filename = (
+        "profitpulse_missing_costs.csv"
+        if missing_only
+        else "profitpulse_all_product_costs.csv"
+    )
+    return PlainTextResponse(
+        content=csv_body,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post(
+    "/bulk/apply-margin-rule",
+    response_model=BulkMarginRuleResponse,
+    summary="Apply Bulk Default Cost % Rule",
+)
+async def apply_bulk_margin_rule(
+    rule_in: BulkMarginRuleRequest,
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Set cost_price = X% of selling_price (+ optional packaging/handling) across uncosted
+    or category-filtered products in one click, then backfill historical order profits.
+    """
+    return await ProductService.apply_bulk_margin_rule(db, context.tenant_id, rule_in)
+
+
+@router.post(
+    "/sync/woocommerce",
+    response_model=WooCommerceProductSyncResponse,
+    summary="1-Click Sync Products from WooCommerce",
+)
+async def sync_woocommerce_products(
+    req: WooCommerceProductSyncRequest = WooCommerceProductSyncRequest(),
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Pull all published products & variations from the connected WooCommerce store via
+    paginated REST API v3, auto-detecting COGS meta keys when present.
+    """
+    return await ProductService.sync_woocommerce_products(db, context.tenant_id, req)
+
+
+@router.post(
+    "/sync/from-orders",
+    response_model=OrderCatalogBootstrapResponse,
+    summary="Import Ordered Products into Catalog",
+)
+async def import_products_from_orders(
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Discover products already sold in orders (webhook / F-commerce / manual) and add missing
+    items to the product catalog so merchants can prioritize costing sold items first.
+    """
+    return await ProductService.import_products_from_orders(db, context.tenant_id)
 
 
 @router.get(

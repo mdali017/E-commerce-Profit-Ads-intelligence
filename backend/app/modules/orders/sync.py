@@ -82,6 +82,14 @@ class OrderSyncQueueService:
                 updated_items_count += 1
                 affected_order_ids.add(item.order_id)
 
+        if not affected_order_ids:
+            return {
+                "items_processed": len(uncosted_items),
+                "items_updated": 0,
+                "orders_recalculated": 0,
+                "message": "No uncosted order items matched products with configured costs.",
+            }
+
         # Recalculate financial totals for affected orders in batch (2 queries instead of 2 * N queries)
         orders_stmt = select(Order).where(
             and_(Order.tenant_id == tenant_id, Order.id.in_(affected_order_ids))
@@ -121,6 +129,7 @@ class OrderSyncQueueService:
 
             # Audit history log
             audit = OrderStatusHistory(
+                tenant_id=tenant_id,
                 order_id=order.id,
                 from_status=order.status,
                 to_status=order.status,

@@ -9,7 +9,8 @@ import { ProductTable } from "@/components/products/ProductTable";
 import { AddProductModal } from "@/components/products/AddProductModal";
 import { CostAuditModal } from "@/components/products/CostAuditModal";
 import { BulkUploadModal } from "@/components/products/BulkUploadModal";
-import { Plus, UploadCloud, RefreshCw, AlertCircle } from "lucide-react";
+import { SmartCogsSetupModal, SmartCogsTab } from "@/components/products/SmartCogsSetupModal";
+import { Plus, UploadCloud, RefreshCw, AlertCircle, Percent, CheckCircle2, CloudDownload } from "lucide-react";
 
 const PRODUCTS_CACHE_KEY = "profitpulse_products_cache";
 
@@ -34,6 +35,9 @@ export default function ProductsPage() {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [auditProduct, setAuditProduct] = useState<Product | null>(null);
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
+  const [smartModalTab, setSmartModalTab] = useState<SmartCogsTab | null>(null);
+  const [syncingWc, setSyncingWc] = useState(false);
+  const [actionBanner, setActionBanner] = useState<string | null>(null);
 
   // Load data with silent background revalidation
   const loadData = useCallback(async (silent = false) => {
@@ -91,6 +95,16 @@ export default function ProductsPage() {
     return Array.from(set);
   }, [products]);
 
+  const clearOverviewSessionCache = () => {
+    if (typeof window !== "undefined") {
+      Object.keys(sessionStorage).forEach((k) => {
+        if (k.startsWith("profitpulse_overview_cache_") || k === PRODUCTS_CACHE_KEY) {
+          sessionStorage.removeItem(k);
+        }
+      });
+    }
+  };
+
   // Handlers
   const handleCreateOrUpdateProduct = async (data: ProductCreateInput) => {
     if (editingProduct) {
@@ -98,6 +112,7 @@ export default function ProductsPage() {
     } else {
       await productsApi.createProduct(data);
     }
+    clearOverviewSessionCache();
     await loadData();
   };
 
@@ -106,7 +121,36 @@ export default function ProductsPage() {
       new_cost_price: newCost,
       reason,
     });
+    clearOverviewSessionCache();
     await loadData();
+  };
+
+  const handleInlineUpdateCost = async (productId: string, newCost: number) => {
+    await productsApi.updateCostPrice(productId, {
+      new_cost_price: newCost,
+      reason: "Inline quick-edit cost update",
+    });
+    clearOverviewSessionCache();
+    await loadData(true);
+  };
+
+  const handleQuickSyncWooCommerce = async () => {
+    setSyncingWc(true);
+    setError(null);
+    setActionBanner(null);
+    try {
+      const res = await productsApi.syncFromWooCommerce({
+        include_variations: true,
+        auto_backfill_orders: true,
+      });
+      setActionBanner(res.message);
+      clearOverviewSessionCache();
+      await loadData();
+    } catch (err: any) {
+      setError(err?.message || "Failed to sync products from WooCommerce.");
+    } finally {
+      setSyncingWc(false);
+    }
   };
 
   const handleDeleteProduct = async (productId: string) => {
@@ -115,6 +159,7 @@ export default function ProductsPage() {
     }
     try {
       await productsApi.deleteProduct(productId);
+      clearOverviewSessionCache();
       await loadData();
     } catch (err: any) {
       alert(err?.message || "Failed to delete product.");
@@ -122,7 +167,9 @@ export default function ProductsPage() {
   };
 
   const handleBulkUpload = async (items: BulkCostItem[]): Promise<BulkCostUploadResult> => {
-    return await productsApi.bulkUploadCosts(items);
+    const res = await productsApi.bulkUploadCosts(items, true);
+    clearOverviewSessionCache();
+    return res;
   };
 
   return (
@@ -138,21 +185,38 @@ export default function ProductsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => loadData()}
             title="Refresh Catalog"
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </button>
 
           <button
+            onClick={handleQuickSyncWooCommerce}
+            disabled={syncingWc}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <CloudDownload className={`w-4 h-4 ${syncingWc ? "animate-bounce" : ""}`} />
+            {syncingWc ? "Syncing Store..." : "Sync WooCommerce"}
+          </button>
+
+          <button
+            onClick={() => setSmartModalTab("margin_rule")}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-purple-500/30 bg-purple-50 dark:bg-purple-950/40 text-xs font-semibold text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/50 shadow-xs transition-colors cursor-pointer"
+          >
+            <Percent className="w-4 h-4" />
+            Bulk Cost % Rule
+          </button>
+
+          <button
             onClick={() => setIsBulkModalOpen(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-colors"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs transition-colors cursor-pointer"
           >
             <UploadCloud className="w-4 h-4 text-blue-500" />
-            Bulk CSV Upload
+            CSV Export / Upload
           </button>
 
           <button
@@ -160,13 +224,29 @@ export default function ProductsPage() {
               setEditingProduct(null);
               setIsAddModalOpen(true);
             }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shadow-xs transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             Add Product
           </button>
         </div>
       </div>
+
+      {/* Sync / Bulk Success Notice */}
+      {actionBanner && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center justify-between">
+          <div className="flex items-center gap-2 font-medium">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{actionBanner}</span>
+          </div>
+          <button
+            onClick={() => setActionBanner(null)}
+            className="text-[11px] font-semibold hover:underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Error Notice */}
       {error && (
@@ -210,6 +290,16 @@ export default function ProductsPage() {
           setIsAddModalOpen(true);
         }}
         onDeleteProduct={handleDeleteProduct}
+        onInlineUpdateCost={handleInlineUpdateCost}
+      />
+
+      {/* Smart COGS Setup Modal (Sync / Margin Rule / CSV / Single) */}
+      <SmartCogsSetupModal
+        isOpen={smartModalTab !== null}
+        initialTab={smartModalTab ?? "margin_rule"}
+        categories={categories}
+        onClose={() => setSmartModalTab(null)}
+        onSuccess={() => loadData()}
       />
 
       {/* Add / Edit Product Modal */}
