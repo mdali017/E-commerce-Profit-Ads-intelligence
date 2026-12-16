@@ -62,6 +62,9 @@ class CourierCredentialResponse(BaseModel):
     token_expires_at: Optional[datetime] = None
     is_active: bool
     is_default: bool
+    last_synced_at: Optional[datetime] = None
+    last_sync_error: Optional[str] = None
+    initial_sync: Optional[Dict[str, Any]] = None
     created_at: datetime
     updated_at: datetime
 
@@ -385,3 +388,56 @@ class CourierSettlementResponse(BaseModel):
 
 class CourierSettlementDetailResponse(CourierSettlementResponse):
     shipments: List[CourierShipmentResponse] = []
+
+
+# ==========================================
+# Sync & Existing Parcel Import Schemas
+# ==========================================
+class CourierSyncResponse(BaseModel):
+    connected_providers: List[str] = []
+    checked: int = 0
+    updated: int = 0
+    matched_orders: int = 0
+    errors: int = 0
+    provider: str = "connected"
+    polled_at: str
+    message: str = ""
+
+
+class CourierImportRow(BaseModel):
+    consignment_id: Optional[str] = None
+    tracking_code: Optional[str] = None
+    invoice_number: Optional[str] = None
+    recipient_name: Optional[str] = None
+    recipient_phone: Optional[str] = None
+    recipient_address: Optional[str] = None
+    recipient_city: Optional[str] = None
+    cod_amount: Optional[Decimal] = None
+    collected_amount: Optional[Decimal] = None
+    delivery_fee: Optional[Decimal] = None
+    raw_status: Optional[str] = None
+
+
+class CourierImportRequest(BaseModel):
+    provider: Optional[CourierProvider] = None
+    consignment_ids: List[str] = Field(default_factory=list)
+    rows: List[CourierImportRow] = Field(default_factory=list)
+
+
+class CourierImportItemResult(BaseModel):
+    identifier: str
+    action: str  # "imported", "updated", "failed"
+    consignment_id: Optional[str] = None
+    shipment_id: Optional[str] = None
+    order_id: Optional[str] = None
+    status: Optional[str] = None
+    error: Optional[str] = None
+
+
+class CourierImportResponse(BaseModel):
+    provider: CourierProvider
+    total_submitted: int
+    imported_count: int
+    updated_count: int
+    failed_count: int
+    results: List[CourierImportItemResult]

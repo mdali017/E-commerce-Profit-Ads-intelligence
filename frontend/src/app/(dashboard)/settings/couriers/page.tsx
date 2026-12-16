@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { couriersApi } from "@/lib/couriers";
+import { authStorage } from "@/lib/auth";
 import { CourierCredential, CourierProvider, SteadfastBalance } from "@/types";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
 import {
@@ -80,16 +81,31 @@ export default function CourierSettingsPage() {
   // eCourier manual poll state
   const [polling, setPolling] = useState(false);
   const [pollResult, setPollResult] = useState<string | null>(null);
+  const [activeTenantId, setActiveTenantId] = useState<string | null>(null);
+  const [publicWebhookOrigin, setPublicWebhookOrigin] = useState("");
 
   const apiBase = (
     process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1"
   ).replace(/\/+$/, "");
+  const cleanOverride = publicWebhookOrigin.trim().replace(/\/+$/, "");
+  const effectiveApiBase = cleanOverride
+    ? cleanOverride.endsWith("/api/v1")
+      ? cleanOverride
+      : `${cleanOverride}/api/v1`
+    : apiBase;
 
   const loadCredentials = useCallback(async () => {
     setLoading(true);
+    setActiveTenantId(authStorage.getActiveTenantId());
+    if (typeof window !== "undefined") {
+      setPublicWebhookOrigin(window.localStorage.getItem("profitpulse_public_webhook_base") || "");
+    }
     try {
       const data = await couriersApi.getCredentials();
       setCredentials(data);
+      if (data[0]?.tenant_id) {
+        setActiveTenantId(data[0].tenant_id);
+      }
     } catch {
       setCredentials([]);
     } finally {
@@ -107,7 +123,8 @@ export default function CourierSettingsPage() {
   };
 
   const handleCopyWebhook = (provider: CourierProvider) => {
-    const url = `${apiBase}/couriers/webhook/${provider}`;
+    const tenantSuffix = activeTenantId ? `/${activeTenantId}` : "";
+    const url = `${effectiveApiBase}/couriers/webhook/${provider}${tenantSuffix}`;
     navigator.clipboard.writeText(url);
     setCopiedProvider(provider);
     setTimeout(() => setCopiedProvider(null), 2000);
@@ -126,14 +143,18 @@ export default function CourierSettingsPage() {
     }
   };
 
-  const handlePollECourier = async () => {
+  const handlePollConnected = async () => {
     setPolling(true);
     setPollResult(null);
     try {
-      const res = await couriersApi.pollActiveShipments("ecourier");
-      setPollResult(`Checked ${res.checked} parcel(s), updated ${res.updated}.`);
+      const res = await couriersApi.pollActiveShipments();
+      setPollResult(
+        res.message ||
+          `Matched ${res.matched_orders} order(s), checked ${res.checked} parcel(s), updated ${res.updated}.`
+      );
+      await loadCredentials();
     } catch (err: any) {
-      setPollResult(err?.message || "Failed to run eCourier poll.");
+      setPollResult(err?.message || "Failed to run connected courier sync.");
     } finally {
       setPolling(false);
     }
@@ -248,9 +269,23 @@ export default function CourierSettingsPage() {
               Background Sync Engine
             </p>
             <p className="text-sm font-bold text-slate-900 dark:text-white">
-              30-min eCourier Poll & Pathao OAuth Refresh
+              10-min Connected Auto-Poll & Pathao OAuth Refresh
             </p>
+            {pollResult && (
+              <p className="text-[11px] text-indigo-600 dark:text-indigo-400 mt-0.5">{pollResult}</p>
+            )}
           </div>
+          {connectedCount > 0 && (
+            <button
+              type="button"
+              onClick={handlePollConnected}
+              disabled={polling}
+              className="ml-auto px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${polling ? "animate-spin" : ""}`} />
+              {polling ? "Syncing..." : "Sync Now"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -258,7 +293,8 @@ export default function CourierSettingsPage() {
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {PROVIDERS.map((meta) => {
           const cred = credentials.find((c) => c.provider === meta.provider);
-          const webhookUrl = `${apiBase}/couriers/webhook/${meta.provider}`;
+          const tenantSuffix = (cred?.tenant_id || activeTenantId) ? `/${cred?.tenant_id || activeTenantId}` : "";
+          const webhookUrl = `${effectiveApiBase}/couriers/webhook/${meta.provider}${tenantSuffix}`;
 
           return (
             <div
@@ -377,6 +413,14 @@ export default function CourierSettingsPage() {
                           {cred.has_secret ? "Fernet Encrypted" : "Masked"}
                         </span>
                       </div>
+                      {cred.last_synced_at && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 dark:text-slate-400">Last Synced</span>
+                          <span className="text-slate-700 dark:text-slate-300 font-medium">
+                            {new Date(cred.last_synced_at).toLocaleString()}
+                          </span>
+                        </div>
+                      )}
                     </>
                   ) : (
                     <p className="text-slate-500 dark:text-slate-400">
@@ -429,7 +473,7 @@ export default function CourierSettingsPage() {
                       </span>
                       <button
                         type="button"
-                        onClick={handlePollECourier}
+                        onClick={handlePollConnected}
                         disabled={polling}
                         className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-semibold transition-colors disabled:opacity-50 inline-flex items-center gap-1"
                       >

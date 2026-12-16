@@ -17,6 +17,8 @@ _NEW_COLUMNS = {
         ("token_expires_at", "TIMESTAMP", "DATETIME"),
         ("is_sandbox", "BOOLEAN NOT NULL DEFAULT FALSE", "BOOLEAN NOT NULL DEFAULT 0"),
         ("extra_config", "JSON", "JSON"),
+        ("last_synced_at", "TIMESTAMP", "DATETIME"),
+        ("last_sync_error", "TEXT", "TEXT"),
     ],
     "courier_shipments": [
         ("recipient_zone", "VARCHAR(100)", "VARCHAR(100)"),

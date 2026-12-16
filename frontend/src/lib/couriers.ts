@@ -23,6 +23,9 @@ import {
   CityPerformanceItem,
   CourierSettlement,
   CourierSettlementCreateInput,
+  CourierSyncResponse,
+  CourierImportRequestInput,
+  CourierImportResponse,
 } from "@/types";
 
 export interface CourierFilterParams {
@@ -79,15 +82,18 @@ export const couriersApi = {
     });
   },
 
-  async pollActiveShipments(provider: string = "ecourier"): Promise<{
-    checked: number;
-    updated: number;
-    errors: number;
-    provider: string;
-    polled_at: string;
-  }> {
-    return apiClient(`/couriers/sync/poll?provider=${encodeURIComponent(provider)}`, {
+  async pollActiveShipments(provider?: string): Promise<CourierSyncResponse> {
+    const qs = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+    return apiClient<CourierSyncResponse>(`/couriers/sync/poll${qs}`, {
       method: "POST",
+      requiresTenant: true,
+    });
+  },
+
+  async importExistingParcels(input: CourierImportRequestInput): Promise<CourierImportResponse> {
+    return apiClient<CourierImportResponse>("/couriers/sync/import", {
+      method: "POST",
+      body: JSON.stringify(input),
       requiresTenant: true,
     });
   },

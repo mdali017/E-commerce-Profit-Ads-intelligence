@@ -214,8 +214,8 @@ class ECourierConnector(BaseCourierConnector):
                         headers=self.get_headers(credential),
                         json={"tracking": target_id},
                     )
+                    data = resp.json() if resp.content else {}
                     if resp.status_code == 200:
-                        data = resp.json()
                         query_data = data.get("query_data") or data.get("data") or data
                         if isinstance(query_data, dict):
                             status_list = query_data.get("status") or []
@@ -224,22 +224,33 @@ class ECourierConnector(BaseCourierConnector):
                                 latest.get("status")
                                 or query_data.get("current_status")
                                 or data.get("status")
-                                or "In Transit"
+                                or "Initiated API"
                             )
                             location = latest.get("hub") or latest.get("location")
                             msg = latest.get("comment") or f"eCourier status: {raw_st}"
+                            canonical = self.map_ecourier_status(raw_st)
                             return {
-                                "status": self.map_ecourier_status(raw_st),
+                                "status": canonical,
                                 "raw_status": raw_st,
                                 "message": msg,
                                 "location": location,
                                 "collected_amount": Decimal(str(query_data.get("product_price") or "0.00"))
-                                if self.map_ecourier_status(raw_st) == ShipmentStatus.DELIVERED
+                                if canonical in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED)
                                 else Decimal("0.00"),
-                                "delivery_fee": Decimal(str(query_data.get("shipping_charge") or "80.00")),
+                                "delivery_fee": Decimal(str(query_data.get("shipping_charge") or "0.00")),
+                                "consignment_id": str(query_data.get("tracking") or consignment_id or target_id),
+                                "tracking_code": str(query_data.get("tracking") or target_id),
+                                "invoice_number": query_data.get("ep_id") or invoice_number,
+                                "recipient_name": query_data.get("recipient_name"),
+                                "recipient_phone": query_data.get("recipient_mobile"),
+                                "recipient_address": query_data.get("recipient_address"),
+                                "cod_amount": Decimal(str(query_data.get("product_price") or "0.00")) if query_data.get("product_price") is not None else None,
                             }
-            except Exception as e:
+                    err_msg = data.get("message") or data.get("errors") or resp.text
+                    raise RuntimeError(f"eCourier tracking API error ({resp.status_code}): {err_msg}")
+            except httpx.RequestError as e:
                 logger.warning(f"eCourier tracking call failed: {e}")
+                raise RuntimeError(f"Unable to reach eCourier tracking API: {e}")
 
         return {
             "status": ShipmentStatus.IN_TRANSIT,

@@ -13,6 +13,7 @@ import { getSessionCache, setSessionCache } from "@/lib/swr";
 import { CourierStats } from "@/components/couriers/CourierStats";
 import { ShipmentTable } from "@/components/couriers/ShipmentTable";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
+import { ImportCourierParcelsModal } from "@/components/couriers/ImportCourierParcelsModal";
 import { ShipmentDetailDrawer } from "@/components/couriers/ShipmentDetailDrawer";
 import { BackgroundJobToast } from "@/components/shared/BackgroundJobToast";
 import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
@@ -29,6 +30,7 @@ import {
   Banknote,
   Settings2,
   Radio,
+  Upload,
 } from "lucide-react";
 
 const COURIER_CACHE_KEY = "profitpulse_courier_cache";
@@ -68,6 +70,7 @@ export default function CouriersPage() {
 
   // Modals state
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [selectedShipment, setSelectedShipment] = useState<CourierShipment | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
@@ -159,7 +162,13 @@ export default function CouriersPage() {
     await loadData();
   };
 
-  const handlePollECourier = async () => {
+  const activeCredentials = credentials.filter((c) => c.is_active);
+
+  const handlePollConnectedCouriers = async () => {
+    if (activeCredentials.length === 0) {
+      setPollNote("No courier connected yet. Connect Steadfast, Pathao, or eCourier first.");
+      return;
+    }
     setPolling(true);
     setPollNote(null);
     try {
@@ -178,12 +187,13 @@ export default function CouriersPage() {
       const summary = completedJob.result?.courier_summary;
       if (summary) {
         setPollNote(
-          `Courier sync complete: checked ${summary.checked || 0} parcel(s), updated ${summary.updated || 0}.`
+          summary.message ||
+            `Courier sync complete: matched ${summary.matched_orders || 0} order(s), checked ${summary.checked || 0} parcel(s), updated ${summary.updated || 0}.`
         );
       }
       await loadData();
     } catch (err: any) {
-      setPollNote(err?.message || "Polling failed.");
+      setPollNote(err?.message || "Courier sync failed.");
     } finally {
       setPolling(false);
     }
@@ -205,11 +215,16 @@ export default function CouriersPage() {
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Active Connectors:
             </span>
-            {credentials.length > 0 ? (
-              credentials.map((c) => (
+            {activeCredentials.length > 0 ? (
+              activeCredentials.map((c) => (
                 <span
                   key={c.id}
                   className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                  title={
+                    c.last_synced_at
+                      ? `Last synced: ${new Date(c.last_synced_at).toLocaleString()}`
+                      : "Connected"
+                  }
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   <span className="capitalize">{c.provider}</span>
@@ -256,13 +271,24 @@ export default function CouriersPage() {
 
             <button
               type="button"
-              onClick={handlePollECourier}
-              disabled={polling}
+              onClick={() => setIsImportModalOpen(true)}
+              disabled={activeCredentials.length === 0}
+              className="px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              title="Import existing parcels by consignment ID or CSV from your courier portal"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import Existing
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePollConnectedCouriers}
+              disabled={polling || activeCredentials.length === 0}
               className="px-3 py-2 rounded-xl text-xs font-bold border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-              title="Poll eCourier API for active parcels"
+              title="Sync orders & live parcel status for all connected couriers"
             >
               <Radio className={`w-3.5 h-3.5 ${polling ? "animate-pulse" : ""}`} />
-              {polling ? "Polling..." : "Sync eCourier"}
+              {polling ? "Syncing..." : "Sync Couriers"}
             </button>
 
             <button
@@ -399,7 +425,7 @@ export default function CouriersPage() {
         loading={loading}
         onViewShipment={handleViewShipment}
         onSyncShipment={handleSyncShipment}
-        connectedProviders={credentials.map((c) => c.provider)}
+        connectedProviders={activeCredentials.map((c) => c.provider)}
       />
 
       {/* Configure Courier API Modal */}
@@ -407,6 +433,14 @@ export default function CouriersPage() {
         isOpen={isConfigModalOpen}
         onClose={() => setIsConfigModalOpen(false)}
         onSaved={loadData}
+      />
+
+      {/* Import Existing / Portal Parcels Modal */}
+      <ImportCourierParcelsModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        onImported={loadData}
+        credentials={credentials}
       />
 
       {/* Shipment Detail & Tracking Timeline Drawer */}

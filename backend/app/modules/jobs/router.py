@@ -8,7 +8,7 @@ from app.core.dependencies import get_tenant_context, require_roles, TenantConte
 from app.modules.workspaces.models import UserRole
 from app.modules.workspaces.quotas import require_feature
 from app.core.queue import job_manager, TaskStatus
-from app.modules.couriers.polling import poll_active_shipments
+from app.modules.couriers.service import CourierService
 from app.modules.couriers.tasks import refresh_expiring_pathao_tokens
 from app.modules.ads.service import AdsService
 from app.modules.orders.sync import OrderSyncQueueService
@@ -19,10 +19,10 @@ router = APIRouter(prefix="/jobs", tags=["Background Async Job Engine"])
 async def run_courier_polling_job(job_id: str, tenant_id: str):
     await job_manager.update_job(job_id, status=TaskStatus.RUNNING, progress=10)
     try:
+        refreshed = await refresh_expiring_pathao_tokens()
+        await job_manager.update_job(job_id, progress=35)
         async with AsyncSessionLocal() as db:
-            summary = await poll_active_shipments(db, tenant_id=tenant_id)
-            await job_manager.update_job(job_id, progress=70)
-            refreshed = await refresh_expiring_pathao_tokens()
+            summary = await CourierService.sync_connected_couriers(db, tenant_id=tenant_id)
             await job_manager.update_job(
                 job_id,
                 status=TaskStatus.COMPLETED,

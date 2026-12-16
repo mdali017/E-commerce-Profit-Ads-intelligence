@@ -8,6 +8,7 @@ import {
   PathaoStore,
 } from "@/types";
 import { couriersApi } from "@/lib/couriers";
+import { authStorage } from "@/lib/auth";
 import {
   X,
   Check,
@@ -40,6 +41,8 @@ export function ConfigureCourierModal({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [publicWebhookOrigin, setPublicWebhookOrigin] = useState("");
+  const [activeTenantId, setActiveTenantId] = useState<string | null>(null);
 
   // Common Form State
   const [apiKey, setApiKey] = useState("");
@@ -100,11 +103,19 @@ export function ConfigureCourierModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setActiveTenantId(authStorage.getActiveTenantId());
+    if (typeof window !== "undefined") {
+      const savedOrigin = window.localStorage.getItem("profitpulse_public_webhook_base") || "";
+      setPublicWebhookOrigin(savedOrigin);
+    }
     setLoading(true);
     couriersApi
       .getCredentials()
       .then((creds) => {
         setCredentials(creds);
+        if (creds[0]?.tenant_id) {
+          setActiveTenantId(creds[0].tenant_id);
+        }
         populateForm(creds, activeTab);
       })
       .catch(() => {})
@@ -116,7 +127,16 @@ export function ConfigureCourierModal({
   const apiBase = (
     process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1"
   ).replace(/\/+$/, "");
-  const webhookUrl = `${apiBase}/couriers/webhook/${activeTab}`;
+  const cleanOverride = publicWebhookOrigin.trim().replace(/\/+$/, "");
+  const effectiveApiBase = cleanOverride
+    ? cleanOverride.endsWith("/api/v1")
+      ? cleanOverride
+      : `${cleanOverride}/api/v1`
+    : apiBase;
+  const tenantSuffix = activeTenantId ? `/${activeTenantId}` : "";
+  const webhookUrl = `${effectiveApiBase}/couriers/webhook/${activeTab}${tenantSuffix}`;
+  const isLocalWebhook =
+    webhookUrl.includes("127.0.0.1") || webhookUrl.includes("localhost");
 
   const currentCred = credentials.find((c) => c.provider === activeTab);
 
@@ -188,15 +208,16 @@ export function ConfigureCourierModal({
         is_default: isDefault,
       };
 
-      await couriersApi.saveCredential(payload);
+      const saved = await couriersApi.saveCredential(payload);
+      const syncMsg = saved.initial_sync?.message ? ` — ${saved.initial_sync.message}` : "";
       setStatusMessage({
         type: "success",
-        text: `${activeTab.toUpperCase()} Courier API saved and activated!`,
+        text: `${activeTab.toUpperCase()} Courier API saved and activated!${syncMsg}`,
       });
       setTimeout(() => {
         onSaved();
         onClose();
-      }, 700);
+      }, 900);
     } catch (err: any) {
       setStatusMessage({
         type: "error",
@@ -325,6 +346,30 @@ export function ConfigureCourierModal({
                 {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedUrl ? "Copied" : "Copy"}
               </button>
+            </div>
+            <div className="mt-2 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Public / ngrok Base URL (optional for localhost testing)
+                </label>
+                {isLocalWebhook && (
+                  <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                    Localhost is unreachable by couriers — paste ngrok HTTPS URL below
+                  </span>
+                )}
+              </div>
+              <input
+                type="url"
+                placeholder="e.g. https://abc123.ngrok-free.app"
+                value={publicWebhookOrigin}
+                onChange={(e) => {
+                  setPublicWebhookOrigin(e.target.value);
+                  if (typeof window !== "undefined") {
+                    window.localStorage.setItem("profitpulse_public_webhook_base", e.target.value);
+                  }
+                }}
+                className="w-full text-[11px] font-mono px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              />
             </div>
           </div>
 

@@ -34,6 +34,9 @@ from app.modules.couriers.schemas import (
     CourierSettlementUpdate,
     CourierSettlementResponse,
     CourierSettlementDetailResponse,
+    CourierSyncResponse,
+    CourierImportRequest,
+    CourierImportResponse,
 )
 from app.modules.couriers.service import CourierService
 from app.modules.couriers.connectors.pathao import PathaoConnector
@@ -254,15 +257,35 @@ async def cancel_shipment(
 
 @router.post(
     "/sync/poll",
-    summary="Poll Active Shipments for Live Status Updates",
+    response_model=CourierSyncResponse,
+    summary="Sync Connected Couriers (Match Orders + Poll Active Shipments)",
 )
 async def trigger_courier_polling(
-    provider: Optional[CourierProvider] = Query(CourierProvider.ECOURIER),
+    provider: Optional[CourierProvider] = Query(None),
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
-    """Manually triggers background status polling (essential for eCourier)."""
-    return await poll_active_shipments(db, tenant_id=context.tenant_id, provider=provider)
+    """Syncs all connected couriers (or a specific connected provider) for the workspace."""
+    return await CourierService.sync_connected_couriers(db, tenant_id=context.tenant_id, provider=provider)
+
+
+@router.post(
+    "/sync/import",
+    response_model=CourierImportResponse,
+    summary="Import Existing or Portal-Created Courier Parcels",
+)
+async def import_existing_parcels(
+    req: CourierImportRequest,
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Imports existing courier parcels by consignment IDs or CSV export rows,
+    fetching live tracking status and linking/creating Orders automatically.
+    """
+    return await CourierService.import_shipments(db, tenant_id=context.tenant_id, req=req)
 
 
 # ==========================================
@@ -572,8 +595,13 @@ async def update_settlement(
     "/webhook/steadfast",
     summary="Steadfast Realtime Webhook Ingestion",
 )
+@router.post(
+    "/webhook/steadfast/{tenant_id}",
+    summary="Steadfast Tenant-Scoped Realtime Webhook Ingestion",
+)
 async def steadfast_webhook(
     request: Request,
+    tenant_id: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     """Listens for Steadfast parcel status updates (Delivered, Returned, In Transit)."""
@@ -585,6 +613,7 @@ async def steadfast_webhook(
         payload,
         headers=dict(request.headers),
         raw_body=raw_body,
+        tenant_id=tenant_id,
     )
 
 
@@ -592,8 +621,13 @@ async def steadfast_webhook(
     "/webhook/pathao",
     summary="Pathao Realtime Webhook Ingestion",
 )
+@router.post(
+    "/webhook/pathao/{tenant_id}",
+    summary="Pathao Tenant-Scoped Realtime Webhook Ingestion",
+)
 async def pathao_webhook(
     request: Request,
+    tenant_id: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     """Listens for Pathao parcel status updates with X-PATHAO-Signature verification."""
@@ -605,6 +639,7 @@ async def pathao_webhook(
         payload,
         headers=dict(request.headers),
         raw_body=raw_body,
+        tenant_id=tenant_id,
     )
 
 
@@ -612,8 +647,13 @@ async def pathao_webhook(
     "/webhook/ecourier",
     summary="eCourier Webhook Ingestion",
 )
+@router.post(
+    "/webhook/ecourier/{tenant_id}",
+    summary="eCourier Tenant-Scoped Webhook Ingestion",
+)
 async def ecourier_webhook(
     request: Request,
+    tenant_id: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
 ):
     """Listens for eCourier status callbacks (whitelisted via eCourier support)."""
@@ -625,4 +665,5 @@ async def ecourier_webhook(
         payload,
         headers=dict(request.headers),
         raw_body=raw_body,
+        tenant_id=tenant_id,
     )

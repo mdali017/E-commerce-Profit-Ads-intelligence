@@ -1,4 +1,5 @@
 import hmac
+import uuid
 import asyncio
 import logging
 from decimal import Decimal
@@ -36,12 +37,15 @@ from app.modules.couriers.schemas import (
     CityPerformanceItem,
     CourierSettlementCreate,
     CourierSettlementUpdate,
+    CourierImportRequest,
+    CourierImportItemResult,
+    CourierImportResponse,
 )
 from app.modules.couriers.crypto import encrypt_secret, decrypt_secret, mask_secret
 from app.modules.couriers.connectors.steadfast import SteadfastConnector
 from app.modules.couriers.connectors.pathao import PathaoConnector
 from app.modules.couriers.connectors.ecourier import ECourierConnector
-from app.modules.orders.models import Order, OrderStatus, PaymentStatus, OrderStatusHistory
+from app.modules.orders.models import Order, OrderStatus, OrderSource, PaymentMethod, PaymentStatus, OrderStatusHistory
 from app.modules.crm.service import CRMService
 from app.core.redis import get_cache, set_cache, delete_cache, delete_cache_prefix
 
@@ -81,7 +85,11 @@ class CourierService:
         return SteadfastConnector.map_steadfast_status(raw_status)
 
     @classmethod
-    def serialize_credential(cls, cred: CourierCredential) -> CourierCredentialResponse:
+    def serialize_credential(
+        cls,
+        cred: CourierCredential,
+        initial_sync: Optional[Dict[str, Any]] = None,
+    ) -> CourierCredentialResponse:
         now = datetime.utcnow()
         has_valid_token = bool(
             cred.access_token and cred.token_expires_at and cred.token_expires_at > now
@@ -104,6 +112,9 @@ class CourierService:
             token_expires_at=cred.token_expires_at,
             is_active=cred.is_active,
             is_default=cred.is_default,
+            last_synced_at=cred.last_synced_at,
+            last_sync_error=cred.last_sync_error,
+            initial_sync=initial_sync,
             created_at=cred.created_at,
             updated_at=cred.updated_at,
         )
@@ -175,7 +186,7 @@ class CourierService:
             await db.commit()
             await delete_cache_prefix(f"overview:{tenant_id}:")
             await db.refresh(existing)
-            return cls.serialize_credential(existing)
+            saved_cred = existing
         else:
             enc_sec = encrypt_secret(raw_secret.strip()) if not _is_masked_or_empty(raw_secret) else None
             enc_wh = encrypt_secret(cred_in.webhook_secret.strip()) if not _is_masked_or_empty(cred_in.webhook_secret) else None
@@ -201,7 +212,29 @@ class CourierService:
             await db.commit()
             await delete_cache_prefix(f"overview:{tenant_id}:")
             await db.refresh(new_cred)
-            return cls.serialize_credential(new_cred)
+            saved_cred = new_cred
+
+        initial_sync: Optional[Dict[str, Any]] = None
+        if saved_cred.is_active:
+            try:
+                initial_sync = await cls.sync_connected_couriers(
+                    db, tenant_id=tenant_id, provider=saved_cred.provider
+                )
+            except Exception as e:
+                logger.warning(f"Initial sync after saving {saved_cred.provider.value} failed: {e}")
+                saved_cred.last_sync_error = str(e)
+                await db.commit()
+                initial_sync = {
+                    "connected_providers": [saved_cred.provider.value],
+                    "checked": 0,
+                    "updated": 0,
+                    "matched_orders": 0,
+                    "errors": 1,
+                    "message": f"Connected, but initial sync encountered an error: {e}",
+                }
+            await db.refresh(saved_cred)
+
+        return cls.serialize_credential(saved_cred, initial_sync=initial_sync)
 
     @classmethod
     async def get_credentials(
@@ -923,6 +956,9 @@ class CourierService:
             )
 
         await db.commit()
+        if changed:
+            await delete_cache(f"courier:kpis:{shipment.tenant_id}")
+            await delete_cache_prefix(f"overview:{shipment.tenant_id}:")
 
         # Sync CRM profile metrics & optional Two-Way Store Sync when order transitions
         if order and new_canonical in (
@@ -951,15 +987,33 @@ class CourierService:
     ) -> CourierShipment:
         """Polls live status from the courier API and updates local shipment & order state."""
         shipment = await cls.get_shipment_detail(db, tenant_id, shipment_id)
-        cred = await cls.get_active_credential(db, tenant_id, shipment.provider)
+        cred = await cls.get_optional_credential(db, tenant_id, shipment.provider)
+        if not cred:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"{shipment.provider.value.title()} is not currently connected for this workspace.",
+            )
         connector = cls.get_connector(shipment.provider)
 
-        tracking = await connector.get_tracking_status(
-            credential=cred,
-            consignment_id=shipment.consignment_id,
-            invoice_number=shipment.invoice_number,
-            tracking_code=shipment.tracking_code,
-        )
+        try:
+            if shipment.provider == CourierProvider.PATHAO:
+                tracking = await connector.get_tracking_status(
+                    credential=cred,
+                    consignment_id=shipment.consignment_id,
+                    invoice_number=shipment.invoice_number,
+                    tracking_code=shipment.tracking_code,
+                    db=db,
+                )
+            else:
+                tracking = await connector.get_tracking_status(
+                    credential=cred,
+                    consignment_id=shipment.consignment_id,
+                    invoice_number=shipment.invoice_number,
+                    tracking_code=shipment.tracking_code,
+                )
+        except RuntimeError as e:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
         shipment.last_polled_at = datetime.utcnow()
 
         await cls._apply_status_transition(
@@ -974,6 +1028,512 @@ class CourierService:
             delivery_fee=tracking.get("delivery_fee"),
         )
         return await cls.get_shipment_detail(db, tenant_id, shipment_id)
+
+    @classmethod
+    async def _find_or_create_order_for_shipment(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        provider: CourierProvider,
+        invoice_number: Optional[str],
+        recipient_name: Optional[str],
+        recipient_phone: Optional[str],
+        recipient_address: Optional[str],
+        recipient_city: Optional[str],
+        cod_amount: Decimal,
+        shipment_status: ShipmentStatus,
+    ) -> Order:
+        """Matches an existing workspace Order by invoice/order_number, or creates a synced Order."""
+        clean_inv = (invoice_number or "").strip()
+        if clean_inv:
+            existing_res = await db.execute(
+                select(Order).where(
+                    and_(
+                        Order.tenant_id == tenant_id,
+                        or_(
+                            Order.order_number == clean_inv,
+                            Order.external_order_id == clean_inv,
+                        ),
+                    )
+                )
+            )
+            existing_order = existing_res.scalars().first()
+            if existing_order:
+                return existing_order
+
+        if shipment_status in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED):
+            order_status = OrderStatus.DELIVERED.value
+            pay_status = PaymentStatus.PAID.value
+        elif shipment_status == ShipmentStatus.RETURNED:
+            order_status = OrderStatus.RETURNED.value
+            pay_status = PaymentStatus.PENDING.value
+        elif shipment_status == ShipmentStatus.CANCELLED:
+            order_status = OrderStatus.CANCELLED.value
+            pay_status = PaymentStatus.PENDING.value
+        else:
+            order_status = OrderStatus.IN_COURIER.value
+            pay_status = PaymentStatus.PENDING.value
+
+        generated_number = clean_inv or f"{provider.value[:3].upper()}-{uuid.uuid4().hex[:6].upper()}"
+        order = Order(
+            tenant_id=tenant_id,
+            order_number=generated_number,
+            source=OrderSource.API.value,
+            status=order_status,
+            payment_method=PaymentMethod.COD.value,
+            payment_status=pay_status,
+            customer_name=(recipient_name or "Courier Customer").strip(),
+            customer_phone=(recipient_phone or "01000000000").strip(),
+            shipping_address=(recipient_address or "Imported from courier").strip(),
+            shipping_city=recipient_city,
+            subtotal=cod_amount,
+            total_amount=cod_amount,
+            external_order_id=clean_inv or None,
+            internal_notes=f"Auto-synced from {provider.value.title()} courier",
+            order_date=datetime.utcnow(),
+        )
+        db.add(order)
+        await db.flush()
+        return order
+
+    @classmethod
+    async def sync_connected_couriers(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        provider: Optional[CourierProvider] = None,
+    ) -> Dict[str, Any]:
+        """
+        Syncs ONLY the couriers connected by this workspace:
+        1. Attempts invoice-based matching for existing unlinked workspace orders (e.g. Steadfast live).
+        2. Polls all active (non-terminal) shipments across the connected provider(s).
+        """
+        from app.modules.couriers.polling import poll_active_shipments
+
+        cred_conditions = [
+            CourierCredential.tenant_id == tenant_id,
+            CourierCredential.is_active == True,
+        ]
+        if provider:
+            cred_conditions.append(CourierCredential.provider == provider)
+
+        creds = (await db.execute(select(CourierCredential).where(and_(*cred_conditions)))).scalars().all()
+        if not creds:
+            return {
+                "connected_providers": [],
+                "checked": 0,
+                "updated": 0,
+                "matched_orders": 0,
+                "errors": 0,
+                "provider": provider.value if provider else "connected",
+                "polled_at": datetime.utcnow().isoformat(),
+                "message": "No courier connected yet. Connect Steadfast, Pathao, or eCourier first.",
+            }
+
+        connected_providers = sorted({c.provider.value for c in creds})
+        matched_orders = 0
+
+        # Step 1: Match existing unlinked workspace orders against live Steadfast /status_by_invoice
+        stdf_cred = next((c for c in creds if c.provider == CourierProvider.STEADFAST), None)
+        if stdf_cred and not SteadfastConnector.is_mock_credential(stdf_cred):
+            subq = select(CourierShipment.order_id).where(
+                and_(
+                    CourierShipment.tenant_id == tenant_id,
+                    CourierShipment.status.notin_([ShipmentStatus.CANCELLED]),
+                )
+            )
+            unlinked_orders = (
+                await db.execute(
+                    select(Order)
+                    .where(
+                        and_(
+                            Order.tenant_id == tenant_id,
+                            Order.status != OrderStatus.CANCELLED.value,
+                            ~Order.id.in_(subq),
+                        )
+                    )
+                    .order_by(Order.created_at.desc())
+                    .limit(40)
+                )
+            ).scalars().all()
+
+            stdf_connector = SteadfastConnector()
+            sem = asyncio.Semaphore(5)
+
+            async def lookup_invoice(order: Order):
+                async with sem:
+                    try:
+                        res = await stdf_connector.get_tracking_status(
+                            credential=stdf_cred,
+                            consignment_id="",
+                            invoice_number=order.order_number,
+                        )
+                        return order, res
+                    except Exception:
+                        return order, None
+
+            if unlinked_orders:
+                matches = await asyncio.gather(*(lookup_invoice(o) for o in unlinked_orders))
+                for order, tracking in matches:
+                    if not tracking:
+                        continue
+                    cid = str(tracking.get("consignment_id") or "").strip()
+                    if not cid:
+                        continue
+                    dup_check = (
+                        await db.execute(
+                            select(CourierShipment).where(CourierShipment.consignment_id == cid)
+                        )
+                    ).scalar_one_or_none()
+                    if dup_check:
+                        continue
+
+                    cod_amt = tracking.get("cod_amount") or order.total_amount
+                    del_fee = tracking.get("delivery_fee") or Decimal("60.00")
+                    shipment = CourierShipment(
+                        tenant_id=tenant_id,
+                        order_id=order.id,
+                        provider=CourierProvider.STEADFAST,
+                        consignment_id=cid,
+                        tracking_code=tracking.get("tracking_code") or f"STDF{cid}",
+                        invoice_number=order.order_number,
+                        status=tracking["status"],
+                        raw_status=str(tracking.get("raw_status") or tracking["status"].value),
+                        recipient_name=tracking.get("recipient_name") or order.customer_name,
+                        recipient_phone=tracking.get("recipient_phone") or order.customer_phone,
+                        recipient_address=tracking.get("recipient_address") or order.shipping_address,
+                        recipient_city=order.shipping_city,
+                        cod_amount=cod_amt,
+                        delivery_fee=del_fee,
+                        cod_fee=(cod_amt * Decimal("0.01")).quantize(Decimal("0.01")),
+                        last_polled_at=datetime.utcnow(),
+                    )
+                    db.add(shipment)
+                    await db.flush()
+                    await cls._apply_status_transition(
+                        db=db,
+                        shipment=shipment,
+                        new_canonical=tracking["status"],
+                        raw_status=str(tracking.get("raw_status") or tracking["status"].value),
+                        message=f"Auto-matched existing Steadfast parcel (CID: {cid})",
+                        source="sync",
+                        collected_amount=tracking.get("collected_amount"),
+                        delivery_fee=del_fee,
+                    )
+                    matched_orders += 1
+
+        # Step 2: Poll all active shipments for connected provider(s)
+        poll_summary = await poll_active_shipments(db, tenant_id=tenant_id, provider=provider)
+        await delete_cache(f"courier:kpis:{tenant_id}")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+
+        checked = int(poll_summary.get("checked", 0))
+        updated = int(poll_summary.get("updated", 0))
+        errors = int(poll_summary.get("errors", 0))
+        return {
+            "connected_providers": connected_providers,
+            "checked": checked,
+            "updated": updated,
+            "matched_orders": matched_orders,
+            "errors": errors,
+            "provider": provider.value if provider else "connected",
+            "polled_at": poll_summary.get("polled_at") or datetime.utcnow().isoformat(),
+            "message": (
+                f"Synced {', '.join(p.title() for p in connected_providers)}: "
+                f"matched {matched_orders} existing order(s), checked {checked} active parcel(s), updated {updated}."
+            ),
+        }
+
+    @classmethod
+    async def import_shipments(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        req: CourierImportRequest,
+    ) -> CourierImportResponse:
+        """
+        Imports existing or externally created courier parcels (via consignment IDs or portal CSV export)
+        for a connected courier, fetching live status and linking/creating Orders automatically.
+        """
+        provider = req.provider
+        if provider:
+            cred = await cls.get_optional_credential(db, tenant_id, provider)
+            if not cred:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{provider.value.title()} is not connected. Connect its API credentials first.",
+                )
+        else:
+            res = await db.execute(
+                select(CourierCredential)
+                .where(
+                    and_(
+                        CourierCredential.tenant_id == tenant_id,
+                        CourierCredential.is_active == True,
+                    )
+                )
+                .order_by(CourierCredential.is_default.desc())
+            )
+            cred = res.scalars().first()
+            if not cred:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No courier is connected yet. Connect a courier API first.",
+                )
+            provider = cred.provider
+
+        connector = cls.get_connector(provider)
+        is_mock = connector.is_mock_credential(cred)
+
+        normalized_items: List[Dict[str, Any]] = []
+        seen_keys = set()
+
+        for raw_cid in req.consignment_ids:
+            clean = (raw_cid or "").strip()
+            if not clean or clean in seen_keys:
+                continue
+            seen_keys.add(clean)
+            normalized_items.append({"consignment_id": clean})
+
+        for row in req.rows:
+            cid = (row.consignment_id or "").strip() or None
+            trk = (row.tracking_code or "").strip() or None
+            inv = (row.invoice_number or "").strip() or None
+            key = cid or trk or inv
+            if not key or key in seen_keys:
+                continue
+            seen_keys.add(key)
+            normalized_items.append(
+                {
+                    "consignment_id": cid,
+                    "tracking_code": trk,
+                    "invoice_number": inv,
+                    "recipient_name": row.recipient_name,
+                    "recipient_phone": row.recipient_phone,
+                    "recipient_address": row.recipient_address,
+                    "recipient_city": row.recipient_city,
+                    "cod_amount": row.cod_amount,
+                    "collected_amount": row.collected_amount,
+                    "delivery_fee": row.delivery_fee,
+                    "raw_status": row.raw_status,
+                }
+            )
+
+        if not normalized_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provide at least one consignment ID, tracking code, or CSV row.",
+            )
+
+        results: List[CourierImportItemResult] = []
+        imported_count = 0
+        updated_count = 0
+        failed_count = 0
+
+        for item in normalized_items:
+            cid = item.get("consignment_id")
+            trk = item.get("tracking_code")
+            inv = item.get("invoice_number")
+            identifier = cid or trk or inv or "unknown"
+
+            try:
+                tracking: Optional[Dict[str, Any]] = None
+                if not is_mock and (cid or trk or inv):
+                    try:
+                        if provider == CourierProvider.PATHAO:
+                            tracking = await connector.get_tracking_status(
+                                credential=cred,
+                                consignment_id=cid or "",
+                                invoice_number=inv,
+                                tracking_code=trk,
+                                db=db,
+                            )
+                        else:
+                            tracking = await connector.get_tracking_status(
+                                credential=cred,
+                                consignment_id=cid or "",
+                                invoice_number=inv,
+                                tracking_code=trk,
+                            )
+                    except Exception as api_err:
+                        # If CSV row supplied its own raw_status + recipient info, allow importing from CSV snapshot
+                        if not item.get("raw_status"):
+                            raise api_err
+
+                resolved_cid = (
+                    (tracking.get("consignment_id") if tracking else None)
+                    or cid
+                    or trk
+                    or inv
+                )
+                resolved_cid = str(resolved_cid).strip()
+                resolved_trk = (
+                    (tracking.get("tracking_code") if tracking else None)
+                    or trk
+                    or resolved_cid
+                )
+                resolved_inv = (
+                    (tracking.get("invoice_number") if tracking else None)
+                    or inv
+                )
+
+                raw_st = str(
+                    (tracking.get("raw_status") if tracking else None)
+                    or item.get("raw_status")
+                    or ("in_review" if is_mock else "pending")
+                )
+                canonical = (
+                    tracking["status"]
+                    if tracking
+                    else cls.map_status(provider, raw_st)
+                )
+
+                lookup_filters = [CourierShipment.consignment_id == resolved_cid]
+                if resolved_trk:
+                    lookup_filters.append(CourierShipment.tracking_code == resolved_trk)
+                existing_ship = (
+                    await db.execute(
+                        select(CourierShipment).where(
+                            and_(
+                                CourierShipment.tenant_id == tenant_id,
+                                or_(*lookup_filters),
+                            )
+                        )
+                    )
+                ).scalars().first()
+
+                cod_amt = (
+                    item.get("cod_amount")
+                    if item.get("cod_amount") is not None
+                    else (
+                        tracking.get("cod_amount")
+                        if tracking and tracking.get("cod_amount") is not None
+                        else Decimal("0.00")
+                    )
+                )
+                collected_amt = (
+                    item.get("collected_amount")
+                    if item.get("collected_amount") is not None
+                    else (tracking.get("collected_amount") if tracking else None)
+                )
+                del_fee = (
+                    item.get("delivery_fee")
+                    if item.get("delivery_fee") is not None
+                    else (tracking.get("delivery_fee") if tracking else Decimal("0.00"))
+                )
+
+                if existing_ship:
+                    existing_ship.last_polled_at = datetime.utcnow()
+                    await cls._apply_status_transition(
+                        db=db,
+                        shipment=existing_ship,
+                        new_canonical=canonical,
+                        raw_status=raw_st,
+                        message=(tracking.get("message") if tracking else None) or f"Synced via import ({raw_st})",
+                        location=tracking.get("location") if tracking else None,
+                        source="import",
+                        collected_amount=collected_amt,
+                        delivery_fee=del_fee,
+                    )
+                    updated_count += 1
+                    results.append(
+                        CourierImportItemResult(
+                            identifier=identifier,
+                            action="updated",
+                            consignment_id=existing_ship.consignment_id,
+                            shipment_id=existing_ship.id,
+                            order_id=existing_ship.order_id,
+                            status=existing_ship.status.value,
+                        )
+                    )
+                    continue
+
+                rec_name = item.get("recipient_name") or (tracking.get("recipient_name") if tracking else None)
+                rec_phone = item.get("recipient_phone") or (tracking.get("recipient_phone") if tracking else None)
+                rec_addr = item.get("recipient_address") or (tracking.get("recipient_address") if tracking else None)
+                rec_city = item.get("recipient_city")
+
+                order = await cls._find_or_create_order_for_shipment(
+                    db=db,
+                    tenant_id=tenant_id,
+                    provider=provider,
+                    invoice_number=resolved_inv,
+                    recipient_name=rec_name,
+                    recipient_phone=rec_phone,
+                    recipient_address=rec_addr,
+                    recipient_city=rec_city,
+                    cod_amount=cod_amt,
+                    shipment_status=canonical,
+                )
+
+                shipment = CourierShipment(
+                    tenant_id=tenant_id,
+                    order_id=order.id,
+                    provider=provider,
+                    consignment_id=resolved_cid,
+                    tracking_code=resolved_trk,
+                    invoice_number=resolved_inv or order.order_number,
+                    status=canonical,
+                    raw_status=raw_st,
+                    recipient_name=(rec_name or order.customer_name),
+                    recipient_phone=(rec_phone or order.customer_phone),
+                    recipient_address=(rec_addr or order.shipping_address),
+                    recipient_city=rec_city or order.shipping_city,
+                    cod_amount=cod_amt if cod_amt > Decimal("0.00") else order.total_amount,
+                    delivery_fee=del_fee or Decimal("0.00"),
+                    cod_fee=((cod_amt or order.total_amount) * Decimal("0.01")).quantize(Decimal("0.01")),
+                    last_polled_at=datetime.utcnow(),
+                )
+                db.add(shipment)
+                await db.flush()
+
+                await cls._apply_status_transition(
+                    db=db,
+                    shipment=shipment,
+                    new_canonical=canonical,
+                    raw_status=raw_st,
+                    message=(tracking.get("message") if tracking else None)
+                    or f"Imported existing {provider.value.title()} parcel (CID: {resolved_cid})",
+                    location=tracking.get("location") if tracking else None,
+                    source="import",
+                    collected_amount=collected_amt,
+                    delivery_fee=del_fee,
+                )
+                imported_count += 1
+                results.append(
+                    CourierImportItemResult(
+                        identifier=identifier,
+                        action="imported",
+                        consignment_id=shipment.consignment_id,
+                        shipment_id=shipment.id,
+                        order_id=order.id,
+                        status=shipment.status.value,
+                    )
+                )
+            except Exception as e:
+                await db.rollback()
+                failed_count += 1
+                results.append(
+                    CourierImportItemResult(
+                        identifier=identifier,
+                        action="failed",
+                        error=str(e),
+                    )
+                )
+
+        cred.last_synced_at = datetime.utcnow()
+        await db.commit()
+        await delete_cache(f"courier:kpis:{tenant_id}")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+
+        return CourierImportResponse(
+            provider=provider,
+            total_submitted=len(normalized_items),
+            imported_count=imported_count,
+            updated_count=updated_count,
+            failed_count=failed_count,
+            results=results,
+        )
 
     @classmethod
     async def cancel_shipment(
@@ -1002,6 +1562,37 @@ class CourierService:
         return await cls.get_shipment_detail(db, tenant_id, shipment_id)
 
     @classmethod
+    def _verify_webhook_headers(
+        cls,
+        provider: CourierProvider,
+        cred: Optional[CourierCredential],
+        headers: Optional[Dict[str, str]],
+        raw_body: Optional[bytes],
+    ) -> None:
+        if not cred or not cred.webhook_secret:
+            return
+        secret = decrypt_secret(cred.webhook_secret)
+        if not secret:
+            return
+        lower_headers = {k.lower(): v for k, v in (headers or {}).items()}
+        if provider == CourierProvider.PATHAO:
+            sig = lower_headers.get("x-pathao-signature")
+            if not PathaoConnector.verify_webhook_signature(secret, sig, raw_body or b""):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid Pathao webhook signature.",
+                )
+        else:
+            auth_hdr = lower_headers.get("authorization", "").replace("Bearer ", "").strip()
+            custom_hdr = lower_headers.get("x-webhook-secret", "").strip()
+            provided = auth_hdr or custom_hdr
+            if not provided or not hmac.compare_digest(provided, secret):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid or missing courier webhook secret.",
+                )
+
+    @classmethod
     async def process_courier_webhook(
         cls,
         db: AsyncSession,
@@ -1009,11 +1600,20 @@ class CourierService:
         payload: Dict[str, Any],
         headers: Optional[Dict[str, str]] = None,
         raw_body: Optional[bytes] = None,
+        tenant_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Universal webhook processor for Steadfast, Pathao, and eCourier.
-        Verifies webhook signature if configured and auto-syncs Order & CRM status.
+        Verifies webhook signature if configured, auto-creates shipments for parcels
+        created directly on the courier portal (when tenant_id is scoped), and syncs Order & CRM status.
         """
+        event_name = str(payload.get("event") or "").strip().lower()
+        if event_name == "webhook_integration":
+            if tenant_id:
+                cred = await cls.get_optional_credential(db, tenant_id, provider)
+                cls._verify_webhook_headers(provider, cred, headers, raw_body)
+            return {"status": "success", "message": "Webhook integration verified."}
+
         consignment_id = str(
             payload.get("consignment_id")
             or payload.get("cid")
@@ -1038,60 +1638,102 @@ class CourierService:
             or ""
         ).strip()
 
+        if not consignment_id and not invoice:
+            return {"status": "ignored", "reason": "No identifier in webhook payload"}
+
         stmt = select(CourierShipment).options(selectinload(CourierShipment.tracking_events))
+        if tenant_id:
+            stmt = stmt.where(CourierShipment.tenant_id == tenant_id)
         if consignment_id:
             stmt = stmt.where(CourierShipment.consignment_id == consignment_id)
         elif invoice:
             stmt = stmt.where(CourierShipment.invoice_number == invoice)
-        else:
-            return {"status": "ignored", "reason": "No identifier in webhook payload"}
 
         res = await db.execute(stmt)
         shipment = res.scalar_one_or_none()
-        if not shipment:
+
+        target_tenant_id = shipment.tenant_id if shipment else tenant_id
+        if not target_tenant_id:
             return {"status": "ignored", "reason": f"No shipment matched for CID: {consignment_id}"}
 
-        # Verify webhook signature / secret if tenant configured webhook_secret
-        cred = await cls.get_optional_credential(db, shipment.tenant_id, provider)
-        if cred and cred.webhook_secret and headers is not None:
-            secret = decrypt_secret(cred.webhook_secret)
-            lower_headers = {k.lower(): v for k, v in headers.items()}
-            if provider == CourierProvider.PATHAO:
-                sig = lower_headers.get("x-pathao-signature")
-                if not PathaoConnector.verify_webhook_signature(secret, sig, raw_body or b""):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid Pathao webhook signature.",
-                    )
-            else:
-                auth_hdr = lower_headers.get("authorization", "").replace("Bearer ", "").strip()
-                custom_hdr = lower_headers.get("x-webhook-secret", "").strip()
-                provided = auth_hdr or custom_hdr
-                if secret and provided and not hmac.compare_digest(provided, secret):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid courier webhook secret.",
-                    )
+        cred = await cls.get_optional_credential(db, target_tenant_id, provider)
+        cls._verify_webhook_headers(provider, cred, headers, raw_body)
 
         new_canonical = cls.map_status(provider, raw_status)
-        old_status = shipment.status
-
         collected_amt = None
         if payload.get("collected_amount") is not None:
             collected_amt = Decimal(str(payload["collected_amount"]))
         elif payload.get("cod_collected") is not None:
             collected_amt = Decimal(str(payload["cod_collected"]))
 
+        cod_amount_payload = None
+        if payload.get("cod_amount") is not None:
+            cod_amount_payload = Decimal(str(payload["cod_amount"]))
+        elif payload.get("amount_to_collect") is not None:
+            cod_amount_payload = Decimal(str(payload["amount_to_collect"]))
+
         delivery_fee = None
         if payload.get("delivery_fee") is not None:
             delivery_fee = Decimal(str(payload["delivery_fee"]))
+        elif payload.get("delivery_charge") is not None:
+            delivery_fee = Decimal(str(payload["delivery_charge"]))
 
-        msg = payload.get("message") or f"Status changed to {raw_status} via {provider.value.title()} webhook"
+        if not shipment:
+            if not cred:
+                return {"status": "ignored", "reason": f"Courier {provider.value} is not connected for this workspace."}
+
+            resolved_cid = consignment_id or invoice
+            cod_amt = cod_amount_payload or collected_amt or Decimal("0.00")
+            rec_name = payload.get("recipient_name") or payload.get("customer_name")
+            rec_phone = payload.get("recipient_phone") or payload.get("customer_phone")
+            rec_addr = payload.get("recipient_address") or payload.get("customer_address")
+            rec_city = payload.get("recipient_city")
+
+            order = await cls._find_or_create_order_for_shipment(
+                db=db,
+                tenant_id=target_tenant_id,
+                provider=provider,
+                invoice_number=invoice or None,
+                recipient_name=rec_name,
+                recipient_phone=rec_phone,
+                recipient_address=rec_addr,
+                recipient_city=rec_city,
+                cod_amount=cod_amt,
+                shipment_status=new_canonical,
+            )
+            shipment = CourierShipment(
+                tenant_id=target_tenant_id,
+                order_id=order.id,
+                provider=provider,
+                consignment_id=resolved_cid,
+                tracking_code=str(payload.get("tracking_code") or resolved_cid),
+                invoice_number=invoice or order.order_number,
+                status=new_canonical,
+                raw_status=raw_status or "created",
+                recipient_name=rec_name or order.customer_name,
+                recipient_phone=rec_phone or order.customer_phone,
+                recipient_address=rec_addr or order.shipping_address,
+                recipient_city=rec_city or order.shipping_city,
+                cod_amount=cod_amt,
+                delivery_fee=delivery_fee or Decimal("0.00"),
+                cod_fee=(cod_amt * Decimal("0.01")).quantize(Decimal("0.01")),
+            )
+            db.add(shipment)
+            await db.flush()
+            old_status_val = "new"
+        else:
+            old_status_val = shipment.status.value
+
+        msg = (
+            payload.get("message")
+            or payload.get("tracking_message")
+            or f"Status changed to {raw_status or new_canonical.value} via {provider.value.title()} webhook"
+        )
         await cls._apply_status_transition(
             db=db,
             shipment=shipment,
             new_canonical=new_canonical,
-            raw_status=raw_status,
+            raw_status=raw_status or new_canonical.value,
             message=msg,
             location=payload.get("location") or payload.get("hub_name"),
             source="webhook",
@@ -1102,7 +1744,7 @@ class CourierService:
         return {
             "status": "success",
             "consignment_id": shipment.consignment_id,
-            "old_status": old_status.value,
+            "old_status": old_status_val,
             "new_status": new_canonical.value,
         }
 

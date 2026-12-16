@@ -10,7 +10,7 @@ from app.modules.couriers.polling import poll_active_shipments
 
 logger = logging.getLogger("courier_tasks")
 
-POLL_INTERVAL_SECONDS = 30 * 60  # 30 minutes
+POLL_INTERVAL_SECONDS = 10 * 60  # 10 minutes
 
 
 async def refresh_expiring_pathao_tokens() -> int:
@@ -42,19 +42,19 @@ async def refresh_expiring_pathao_tokens() -> int:
 async def courier_background_sync_loop() -> None:
     """
     Periodic background task:
-    - Polls active eCourier shipments every 30 minutes (since eCourier lacks self-serve webhooks).
     - Refreshes expiring Pathao OAuth tokens proactively.
+    - Polls active shipments across ALL connected couriers (Steadfast, Pathao, eCourier).
     """
-    logger.info("Courier background sync loop started (30-min interval).")
+    logger.info("Courier background sync loop started (10-min interval).")
     # Delay initial run slightly so startup stays instantaneous
     await asyncio.sleep(30)
     while True:
         try:
-            async with AsyncSessionLocal() as db:
-                summary = await poll_active_shipments(db, provider=CourierProvider.ECOURIER)
-                if summary["checked"] > 0:
-                    logger.info(f"eCourier polling complete: {summary}")
             await refresh_expiring_pathao_tokens()
+            async with AsyncSessionLocal() as db:
+                summary = await poll_active_shipments(db, provider=None)
+                if summary["checked"] > 0:
+                    logger.info(f"Connected courier polling complete: {summary}")
         except asyncio.CancelledError:
             logger.info("Courier background sync loop shutting down.")
             raise

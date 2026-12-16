@@ -333,13 +333,15 @@ class PathaoConnector(BaseCourierConnector):
         consignment_id: str,
         invoice_number: Optional[str] = None,
         tracking_code: Optional[str] = None,
+        db: Optional[AsyncSession] = None,
     ) -> Dict[str, Any]:
         if not self.is_mock_credential(credential):
             try:
-                resp = await self._authorized_request("GET", f"/orders/{consignment_id}/info", credential)
-                if resp.status_code == 200:
-                    data = resp.json().get("data") or {}
-                    raw_st = str(data.get("order_status_slug") or data.get("order_status") or "In_Transit")
+                resp = await self._authorized_request("GET", f"/orders/{consignment_id}/info", credential, db=db)
+                data_json = resp.json() if resp.content else {}
+                if resp.status_code == 200 and data_json.get("data"):
+                    data = data_json.get("data") or {}
+                    raw_st = str(data.get("order_status_slug") or data.get("order_status") or "Pending")
                     canonical = self.map_pathao_status(raw_st)
                     return {
                         "status": canonical,
@@ -347,10 +349,20 @@ class PathaoConnector(BaseCourierConnector):
                         "message": f"Pathao status: {data.get('order_status') or raw_st}",
                         "location": data.get("hub_name"),
                         "collected_amount": Decimal(str(data.get("collected_amount") or "0.00")),
-                        "delivery_fee": Decimal(str(data.get("delivery_fee") or "70.00")),
+                        "delivery_fee": Decimal(str(data.get("delivery_fee") or "0.00")),
+                        "consignment_id": str(data.get("consignment_id") or consignment_id),
+                        "tracking_code": str(data.get("consignment_id") or tracking_code or consignment_id),
+                        "invoice_number": data.get("merchant_order_id") or invoice_number,
+                        "recipient_name": data.get("recipient_name"),
+                        "recipient_phone": data.get("recipient_phone"),
+                        "recipient_address": data.get("recipient_address"),
+                        "cod_amount": Decimal(str(data.get("amount_to_collect") or "0.00")) if data.get("amount_to_collect") is not None else None,
                     }
-            except Exception as e:
+                err_msg = data_json.get("message") or data_json.get("errors") or resp.text
+                raise RuntimeError(f"Pathao tracking API error ({resp.status_code}): {err_msg}")
+            except httpx.RequestError as e:
                 logger.warning(f"Pathao live tracking failed: {e}")
+                raise RuntimeError(f"Unable to reach Pathao tracking API: {e}")
 
         return {
             "status": ShipmentStatus.IN_TRANSIT,

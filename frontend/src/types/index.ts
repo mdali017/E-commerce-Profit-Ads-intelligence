@@ -474,6 +474,9 @@ export interface CourierCredential {
   token_expires_at?: string | null;
   is_active: boolean;
   is_default: boolean;
+  last_synced_at?: string | null;
+  last_sync_error?: string | null;
+  initial_sync?: Record<string, any> | null;
   created_at: string;
   updated_at: string;
 }
@@ -632,6 +635,56 @@ export interface SteadfastBalance {
   current_balance: number;
   currency: string;
   mode: string;
+}
+
+export interface CourierSyncResponse {
+  connected_providers: string[];
+  checked: number;
+  updated: number;
+  matched_orders: number;
+  errors: number;
+  provider: string;
+  polled_at: string;
+  message: string;
+}
+
+export interface CourierImportRowInput {
+  consignment_id?: string;
+  tracking_code?: string;
+  invoice_number?: string;
+  recipient_name?: string;
+  recipient_phone?: string;
+  recipient_address?: string;
+  recipient_city?: string;
+  cod_amount?: number;
+  collected_amount?: number;
+  delivery_fee?: number;
+  raw_status?: string;
+}
+
+export interface CourierImportRequestInput {
+  provider?: CourierProvider;
+  consignment_ids?: string[];
+  rows?: CourierImportRowInput[];
+}
+
+export interface CourierImportItemResult {
+  identifier: string;
+  action: "imported" | "updated" | "failed";
+  consignment_id?: string | null;
+  shipment_id?: string | null;
+  order_id?: string | null;
+  status?: string | null;
+  error?: string | null;
+}
+
+export interface CourierImportResponse {
+  provider: CourierProvider;
+  total_submitted: number;
+  imported_count: number;
+  updated_count: number;
+  failed_count: number;
+  results: CourierImportItemResult[];
 }
 
 export interface PathaoStore {

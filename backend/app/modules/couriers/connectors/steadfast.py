@@ -210,33 +210,47 @@ class SteadfastConnector(BaseCourierConnector):
     ) -> Dict[str, Any]:
         """
         Polls Steadfast API for current consignment delivery status.
-        Supports lookup by consignment ID, tracking code, or invoice.
+        Supports lookup by consignment ID, invoice number, or tracking code.
         """
         if not self.is_mock_credential(credential):
             try:
                 async with httpx.AsyncClient(timeout=12.0) as client:
                     if consignment_id and consignment_id.isdigit():
                         endpoint = f"{self.BASE_URL}/status_by_cid/{consignment_id}"
-                    elif tracking_code:
-                        endpoint = f"{self.BASE_URL}/status_by_tracking_code/{tracking_code}"
                     elif invoice_number:
                         endpoint = f"{self.BASE_URL}/status_by_invoice/{invoice_number}"
+                    elif tracking_code:
+                        endpoint = f"{self.BASE_URL}/status_by_trackingcode/{tracking_code}"
                     else:
                         endpoint = f"{self.BASE_URL}/status_by_cid/{consignment_id}"
 
                     resp = await client.get(endpoint, headers=self.get_headers(credential))
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        raw_status = data.get("delivery_status", "in_transit")
+                    data = resp.json() if resp.content else {}
+                    if resp.status_code == 200 and (
+                        data.get("status") == 200 or "delivery_status" in data
+                    ):
+                        raw_status = str(data.get("delivery_status") or "in_review")
+                        consignment_info = data.get("consignment") if isinstance(data.get("consignment"), dict) else {}
                         return {
                             "status": self.map_steadfast_status(raw_status),
                             "raw_status": raw_status,
                             "message": f"Steadfast status update: {raw_status}",
-                            "collected_amount": Decimal(str(data.get("collected_amount") or "0.00")),
-                            "delivery_fee": Decimal(str(data.get("delivery_fee") or "60.00")),
+                            "collected_amount": Decimal(str(data.get("collected_amount") or consignment_info.get("cod_amount") or "0.00"))
+                            if self.map_steadfast_status(raw_status) in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED)
+                            else Decimal("0.00"),
+                            "delivery_fee": Decimal(str(data.get("delivery_fee") or consignment_info.get("delivery_fee") or "0.00")),
+                            "consignment_id": str(consignment_info.get("consignment_id") or data.get("consignment_id") or consignment_id or ""),
+                            "tracking_code": consignment_info.get("tracking_code") or data.get("tracking_code") or tracking_code,
+                            "recipient_name": consignment_info.get("recipient_name"),
+                            "recipient_phone": consignment_info.get("recipient_phone"),
+                            "recipient_address": consignment_info.get("recipient_address"),
+                            "cod_amount": Decimal(str(consignment_info.get("cod_amount") or "0.00")) if consignment_info.get("cod_amount") is not None else None,
                         }
-            except Exception as e:
+                    err_msg = data.get("message") or data.get("errors") or resp.text
+                    raise RuntimeError(f"Steadfast tracking API error ({resp.status_code}): {err_msg}")
+            except httpx.RequestError as e:
                 logger.warning(f"Steadfast tracking request failed: {e}")
+                raise RuntimeError(f"Unable to reach Steadfast tracking API: {e}")
 
         return {
             "status": ShipmentStatus.IN_TRANSIT,
