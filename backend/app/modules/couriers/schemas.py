@@ -415,7 +415,14 @@ class CourierImportRow(BaseModel):
     cod_amount: Optional[Decimal] = None
     collected_amount: Optional[Decimal] = None
     delivery_fee: Optional[Decimal] = None
+    cod_fee: Optional[Decimal] = None
     raw_status: Optional[str] = None
+    payment_status: Optional[str] = None
+    rider_name: Optional[str] = None
+    rider_phone: Optional[str] = None
+    notes: Optional[str] = None
+    created_at: Optional[datetime] = None
+    delivery_date: Optional[datetime] = None
 
 
 class CourierImportRequest(BaseModel):

@@ -1,6 +1,6 @@
 import json
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -39,6 +39,7 @@ from app.modules.couriers.schemas import (
     CourierImportResponse,
 )
 from app.modules.couriers.service import CourierService
+from app.modules.couriers.importer import parse_courier_export_file
 from app.modules.couriers.connectors.pathao import PathaoConnector
 from app.modules.couriers.connectors.ecourier import ECourierConnector
 from app.modules.couriers.polling import poll_active_shipments
@@ -282,9 +283,32 @@ async def import_existing_parcels(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Imports existing courier parcels by consignment IDs or CSV export rows,
+    Imports existing courier parcels by consignment IDs or parsed rows,
     fetching live tracking status and linking/creating Orders automatically.
     """
+    return await CourierService.import_shipments(db, tenant_id=context.tenant_id, req=req)
+
+
+@router.post(
+    "/sync/import-file",
+    response_model=CourierImportResponse,
+    summary="Import Existing Courier Parcels from Excel (.xlsx) or CSV",
+)
+async def import_existing_parcels_file(
+    file: UploadFile = File(...),
+    provider: Optional[CourierProvider] = Form(None),
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.OPERATOR])
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Accepts Steadfast/Pathao/eCourier .xlsx or .csv export files directly,
+    parses all rows cleanly on the server, and imports/syncs them in batch.
+    """
+    file_bytes = await file.read()
+    rows = parse_courier_export_file(file.filename or "export.xlsx", file_bytes)
+    req = CourierImportRequest(provider=provider, rows=rows)
     return await CourierService.import_shipments(db, tenant_id=context.tenant_id, req=req)
 
 

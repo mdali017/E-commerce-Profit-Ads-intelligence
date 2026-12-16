@@ -4,7 +4,6 @@ import { useState, useEffect } from "react";
 import {
   CourierCredential,
   CourierProvider,
-  CourierImportRowInput,
   CourierImportResponse,
 } from "@/types";
 import { couriersApi } from "@/lib/couriers";
@@ -25,92 +24,6 @@ interface ImportCourierParcelsModalProps {
   credentials: CourierCredential[];
 }
 
-function parseCsvLine(line: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === "," && !inQuotes) {
-      out.push(cur.trim());
-      cur = "";
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur.trim());
-  return out;
-}
-
-function parseCourierCsv(csvText: string): CourierImportRowInput[] {
-  const lines = csvText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length < 2) return [];
-
-  const headers = parseCsvLine(lines[0]).map((h) =>
-    h.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")
-  );
-
-  const pick = (row: Record<string, string>, keys: string[]): string | undefined => {
-    for (const k of keys) {
-      if (row[k] !== undefined && row[k] !== "") return row[k];
-    }
-    return undefined;
-  };
-
-  const toNum = (val?: string): number | undefined => {
-    if (!val) return undefined;
-    const cleaned = val.replace(/[^0-9.-]/g, "");
-    if (!cleaned) return undefined;
-    const n = Number(cleaned);
-    return Number.isFinite(n) ? n : undefined;
-  };
-
-  const parsed: CourierImportRowInput[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i]);
-    const rowObj: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      rowObj[h] = (cols[idx] || "").trim();
-    });
-
-    const consignment_id = pick(rowObj, ["consignment_id", "cid", "consignment", "id"]);
-    const tracking_code = pick(rowObj, ["tracking_code", "tracking_no", "tracking_id", "tracking"]);
-    const invoice_number = pick(rowObj, [
-      "invoice",
-      "invoice_number",
-      "merchant_order_id",
-      "order_id",
-      "ep_id",
-    ]);
-    if (!consignment_id && !tracking_code && !invoice_number) continue;
-
-    parsed.push({
-      consignment_id,
-      tracking_code,
-      invoice_number,
-      recipient_name: pick(rowObj, ["recipient_name", "customer_name", "name"]),
-      recipient_phone: pick(rowObj, ["recipient_phone", "customer_phone", "phone", "mobile", "recipient_mobile"]),
-      recipient_address: pick(rowObj, ["recipient_address", "customer_address", "address"]),
-      recipient_city: pick(rowObj, ["recipient_city", "city"]),
-      cod_amount: toNum(pick(rowObj, ["cod_amount", "cod", "amount", "amount_to_collect", "product_price"])),
-      collected_amount: toNum(pick(rowObj, ["collected_amount", "cod_collected"])),
-      delivery_fee: toNum(pick(rowObj, ["delivery_fee", "delivery_charge", "shipping_charge", "charge"])),
-      raw_status: pick(rowObj, ["delivery_status", "order_status", "order_status_slug", "status"]),
-    });
-  }
-  return parsed;
-}
-
 export function ImportCourierParcelsModal({
   isOpen,
   onClose,
@@ -122,10 +35,9 @@ export function ImportCourierParcelsModal({
     activeCreds.find((c) => c.is_default)?.provider || activeCreds[0]?.provider || "steadfast";
 
   const [provider, setProvider] = useState<CourierProvider>(defaultProvider);
-  const [mode, setMode] = useState<"ids" | "csv">("ids");
+  const [mode, setMode] = useState<"file" | "ids">("file");
   const [idsText, setIdsText] = useState("");
-  const [csvRows, setCsvRows] = useState<CourierImportRowInput[]>([]);
-  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<CourierImportResponse | null>(null);
@@ -137,29 +49,17 @@ export function ImportCourierParcelsModal({
       setProvider(nextDefault);
       setError(null);
       setResult(null);
+      setSelectedFile(null);
     }
   }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!isOpen) return null;
 
-  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
     setError(null);
     setResult(null);
-    setCsvFileName(file.name);
-    try {
-      const text = await file.text();
-      const rows = parseCourierCsv(text);
-      if (rows.length === 0) {
-        setError(
-          "No valid parcel rows found in CSV. Ensure headers include consignment_id, tracking_code, or invoice."
-        );
-      }
-      setCsvRows(rows);
-    } catch {
-      setError("Could not read the selected CSV file.");
-    }
+    setSelectedFile(file);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -172,20 +72,33 @@ export function ImportCourierParcelsModal({
       return;
     }
 
-    const consignmentIds =
-      mode === "ids"
-        ? idsText
-            .split(/[\n,;]+/)
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-
-    if (mode === "ids" && consignmentIds.length === 0) {
-      setError("Enter at least one Consignment ID or Tracking Code.");
+    if (mode === "file") {
+      if (!selectedFile) {
+        setError("Please select an Excel (.xlsx) or CSV (.csv) export file first.");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await couriersApi.importExistingParcelsFile(selectedFile, provider);
+        setResult(res);
+        if (res.imported_count > 0 || res.updated_count > 0) {
+          onImported();
+        }
+      } catch (err: any) {
+        setError(err?.message || "Failed to import file.");
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
-    if (mode === "csv" && csvRows.length === 0) {
-      setError("Upload a valid CSV file with courier parcels first.");
+
+    const consignmentIds = idsText
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (consignmentIds.length === 0) {
+      setError("Enter at least one Consignment ID or Tracking Code.");
       return;
     }
 
@@ -194,7 +107,7 @@ export function ImportCourierParcelsModal({
       const res = await couriersApi.importExistingParcels({
         provider,
         consignment_ids: consignmentIds,
-        rows: mode === "csv" ? csvRows : [],
+        rows: [],
       });
       setResult(res);
       if (res.imported_count > 0 || res.updated_count > 0) {
@@ -220,7 +133,7 @@ export function ImportCourierParcelsModal({
                 Import Existing Courier Parcels
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Pull prior parcels from Steadfast, Pathao, or eCourier into ProfitPulse for live auto-sync
+                Upload Steadfast/Pathao/eCourier Excel (.xlsx) or CSV exports, or paste Consignment IDs
               </p>
             </div>
           </div>
@@ -265,6 +178,18 @@ export function ImportCourierParcelsModal({
               <div className="flex gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
                 <button
                   type="button"
+                  onClick={() => setMode("file")}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+                    mode === "file"
+                      ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
+                      : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Upload Excel / CSV (.xlsx, .csv)
+                </button>
+                <button
+                  type="button"
                   onClick={() => setMode("ids")}
                   className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
                     mode === "ids"
@@ -275,28 +200,38 @@ export function ImportCourierParcelsModal({
                   <ListChecks className="w-3.5 h-3.5" />
                   Paste Consignment IDs
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setMode("csv")}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
-                    mode === "csv"
-                      ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300"
-                      : "text-slate-500 hover:text-slate-700"
-                  }`}
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  Upload Courier CSV Export
-                </button>
               </div>
 
-              {mode === "ids" ? (
+              {mode === "file" ? (
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Upload Excel (.xlsx) or CSV exported from {provider.toUpperCase()} Portal
+                  </label>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xlsm,.csv,.tsv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    onChange={handleFileChange}
+                    className="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"
+                  />
+                  {selectedFile && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Ready to import <span className="font-mono font-semibold">{selectedFile.name}</span> (
+                      {(selectedFile.size / 1024).toFixed(1)} KB)
+                    </p>
+                  )}
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Supports Steadfast (.xlsx) and CSV exports directly—preserves historical dates, customer
+                    details, COD amounts, shipping charges, and automatically syncs active parcels.
+                  </p>
+                </div>
+              ) : (
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Consignment IDs (one per line or comma-separated)
                   </label>
                   <textarea
                     rows={5}
-                    placeholder={"e.g.\n10928374\n10928375\n10928376"}
+                    placeholder={"e.g.\n120444412\n120444413\n120444414"}
                     value={idsText}
                     onChange={(e) => setIdsText(e.target.value)}
                     className="w-full text-xs font-mono px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
@@ -304,24 +239,6 @@ export function ImportCourierParcelsModal({
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                     We will fetch live status from your connected {provider} API and auto-create or match Orders.
                   </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Upload CSV exported from {provider.toUpperCase()} Merchant Portal
-                  </label>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={handleCsvUpload}
-                    className="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"
-                  />
-                  {csvFileName && (
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      Parsed <span className="font-bold">{csvRows.length}</span> parcel row(s) from{" "}
-                      <span className="font-mono">{csvFileName}</span>.
-                    </p>
-                  )}
                 </div>
               )}
             </>
@@ -339,7 +256,8 @@ export function ImportCourierParcelsModal({
               <div className="flex items-center gap-2 font-bold">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                 <span>
-                  Imported {result.imported_count}, Updated {result.updated_count}, Failed {result.failed_count}
+                  Processed {result.total_submitted} parcel(s): Imported {result.imported_count}, Updated{" "}
+                  {result.updated_count}, Failed {result.failed_count}
                 </span>
               </div>
               {result.failed_count > 0 && (

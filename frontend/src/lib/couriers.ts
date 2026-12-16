@@ -26,6 +26,7 @@ import {
   CourierSyncResponse,
   CourierImportRequestInput,
   CourierImportResponse,
+  CourierProvider,
 } from "@/types";
 
 export interface CourierFilterParams {
@@ -94,6 +95,22 @@ export const couriersApi = {
     return apiClient<CourierImportResponse>("/couriers/sync/import", {
       method: "POST",
       body: JSON.stringify(input),
+      requiresTenant: true,
+    });
+  },
+
+  async importExistingParcelsFile(
+    file: File,
+    provider?: CourierProvider
+  ): Promise<CourierImportResponse> {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (provider) {
+      formData.append("provider", provider);
+    }
+    return apiClient<CourierImportResponse>("/couriers/sync/import-file", {
+      method: "POST",
+      body: formData,
       requiresTenant: true,
     });
   },

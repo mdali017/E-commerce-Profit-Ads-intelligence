@@ -1315,213 +1315,410 @@ class CourierService:
                     "cod_amount": row.cod_amount,
                     "collected_amount": row.collected_amount,
                     "delivery_fee": row.delivery_fee,
+                    "cod_fee": row.cod_fee,
                     "raw_status": row.raw_status,
+                    "payment_status": row.payment_status,
+                    "rider_name": row.rider_name,
+                    "rider_phone": row.rider_phone,
+                    "notes": row.notes,
+                    "created_at": row.created_at,
+                    "delivery_date": row.delivery_date,
                 }
             )
 
         if not normalized_items:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Provide at least one consignment ID, tracking code, or CSV row.",
+                detail="Provide at least one consignment ID, tracking code, or CSV/Excel row.",
             )
 
+        terminal_statuses = {
+            ShipmentStatus.DELIVERED,
+            ShipmentStatus.PARTIALLY_DELIVERED,
+            ShipmentStatus.RETURNED,
+            ShipmentStatus.CANCELLED,
+        }
+
+        # Step 1: Concurrently fetch live courier API status ONLY for items without a terminal snapshot
+        items_needing_api = []
+        non_terminal_with_raw = sum(
+            1
+            for it in normalized_items
+            if it.get("raw_status") and cls.map_status(provider, str(it["raw_status"])) not in terminal_statuses
+        )
+        for idx, it in enumerate(normalized_items):
+            if is_mock:
+                continue
+            raw_st = it.get("raw_status")
+            if not raw_st:
+                items_needing_api.append(idx)
+            elif cls.map_status(provider, str(raw_st)) not in terminal_statuses and non_terminal_with_raw <= 50:
+                items_needing_api.append(idx)
+
+        tracking_by_idx: Dict[int, Dict[str, Any]] = {}
+        api_error_by_idx: Dict[int, str] = {}
+
+        if items_needing_api:
+            if provider == CourierProvider.PATHAO:
+                try:
+                    await connector._ensure_token(cred, db=db)
+                except Exception as e:
+                    logger.warning(f"Pathao token refresh before import failed: {e}")
+
+            sem = asyncio.Semaphore(8)
+
+            async def _fetch_one(idx: int):
+                it = normalized_items[idx]
+                async with sem:
+                    try:
+                        res = await connector.get_tracking_status(
+                            credential=cred,
+                            consignment_id=it.get("consignment_id") or "",
+                            invoice_number=it.get("invoice_number"),
+                            tracking_code=it.get("tracking_code"),
+                        )
+                        return idx, res, None
+                    except Exception as e:
+                        return idx, None, str(e)
+
+            fetched = await asyncio.gather(*(_fetch_one(i) for i in items_needing_api))
+            for idx, res, err in fetched:
+                if res:
+                    tracking_by_idx[idx] = res
+                elif err:
+                    api_error_by_idx[idx] = err
+
+        # Step 2: Pre-load existing shipments and orders in bulk to avoid N+1 DB round-trips
+        cand_cids: List[str] = []
+        cand_trks: List[str] = []
+        cand_invs: List[str] = []
+        for idx, it in enumerate(normalized_items):
+            tr = tracking_by_idx.get(idx)
+            cid = str((tr.get("consignment_id") if tr else None) or it.get("consignment_id") or it.get("tracking_code") or it.get("invoice_number") or "").strip()
+            trk = str((tr.get("tracking_code") if tr else None) or it.get("tracking_code") or cid).strip()
+            inv = ((tr.get("invoice_number") if tr else None) or it.get("invoice_number") or "").strip()
+            if cid:
+                cand_cids.append(cid)
+            if trk:
+                cand_trks.append(trk)
+            if inv:
+                cand_invs.append(inv)
+
+        ship_by_cid: Dict[str, CourierShipment] = {}
+        ship_by_trk: Dict[str, CourierShipment] = {}
+        for i in range(0, max(len(cand_cids), 1), 400):
+            cid_chunk = cand_cids[i : i + 400]
+            trk_chunk = cand_trks[i : i + 400]
+            conds = []
+            if cid_chunk:
+                conds.append(CourierShipment.consignment_id.in_(cid_chunk))
+            if trk_chunk:
+                conds.append(
+                    and_(
+                        CourierShipment.tenant_id == tenant_id,
+                        CourierShipment.tracking_code.in_(trk_chunk),
+                    )
+                )
+            if conds:
+                existing_ships = (
+                    await db.execute(select(CourierShipment).where(or_(*conds)))
+                ).scalars().all()
+                for s in existing_ships:
+                    ship_by_cid[s.consignment_id] = s
+                    if s.tenant_id == tenant_id and s.tracking_code:
+                        ship_by_trk[s.tracking_code] = s
+
+        order_by_inv: Dict[str, Order] = {}
+        for i in range(0, len(cand_invs), 400):
+            inv_chunk = cand_invs[i : i + 400]
+            existing_orders = (
+                await db.execute(
+                    select(Order).where(
+                        and_(
+                            Order.tenant_id == tenant_id,
+                            or_(
+                                Order.order_number.in_(inv_chunk),
+                                Order.external_order_id.in_(inv_chunk),
+                            ),
+                        )
+                    )
+                )
+            ).scalars().all()
+            for o in existing_orders:
+                if o.order_number:
+                    order_by_inv[o.order_number] = o
+                if o.external_order_id:
+                    order_by_inv[o.external_order_id] = o
+
+        # Step 3: Batch-create / update Orders, Shipments, and Tracking Events
         results: List[CourierImportItemResult] = []
         imported_count = 0
         updated_count = 0
         failed_count = 0
+        now = datetime.utcnow()
+        new_orders: List[Order] = []
+        new_shipments: List[CourierShipment] = []
+        new_events: List[CourierTrackingEvent] = []
 
-        for item in normalized_items:
+        for idx, item in enumerate(normalized_items):
             cid = item.get("consignment_id")
             trk = item.get("tracking_code")
             inv = item.get("invoice_number")
-            identifier = cid or trk or inv or "unknown"
+            identifier = cid or trk or inv or f"row-{idx + 1}"
 
-            try:
-                tracking: Optional[Dict[str, Any]] = None
-                if not is_mock and (cid or trk or inv):
-                    try:
-                        if provider == CourierProvider.PATHAO:
-                            tracking = await connector.get_tracking_status(
-                                credential=cred,
-                                consignment_id=cid or "",
-                                invoice_number=inv,
-                                tracking_code=trk,
-                                db=db,
-                            )
-                        else:
-                            tracking = await connector.get_tracking_status(
-                                credential=cred,
-                                consignment_id=cid or "",
-                                invoice_number=inv,
-                                tracking_code=trk,
-                            )
-                    except Exception as api_err:
-                        # If CSV row supplied its own raw_status + recipient info, allow importing from CSV snapshot
-                        if not item.get("raw_status"):
-                            raise api_err
-
-                resolved_cid = (
-                    (tracking.get("consignment_id") if tracking else None)
-                    or cid
-                    or trk
-                    or inv
-                )
-                resolved_cid = str(resolved_cid).strip()
-                resolved_trk = (
-                    (tracking.get("tracking_code") if tracking else None)
-                    or trk
-                    or resolved_cid
-                )
-                resolved_inv = (
-                    (tracking.get("invoice_number") if tracking else None)
-                    or inv
-                )
-
-                raw_st = str(
-                    (tracking.get("raw_status") if tracking else None)
-                    or item.get("raw_status")
-                    or ("in_review" if is_mock else "pending")
-                )
-                canonical = (
-                    tracking["status"]
-                    if tracking
-                    else cls.map_status(provider, raw_st)
-                )
-
-                lookup_filters = [CourierShipment.consignment_id == resolved_cid]
-                if resolved_trk:
-                    lookup_filters.append(CourierShipment.tracking_code == resolved_trk)
-                existing_ship = (
-                    await db.execute(
-                        select(CourierShipment).where(
-                            and_(
-                                CourierShipment.tenant_id == tenant_id,
-                                or_(*lookup_filters),
-                            )
-                        )
-                    )
-                ).scalars().first()
-
-                cod_amt = (
-                    item.get("cod_amount")
-                    if item.get("cod_amount") is not None
-                    else (
-                        tracking.get("cod_amount")
-                        if tracking and tracking.get("cod_amount") is not None
-                        else Decimal("0.00")
-                    )
-                )
-                collected_amt = (
-                    item.get("collected_amount")
-                    if item.get("collected_amount") is not None
-                    else (tracking.get("collected_amount") if tracking else None)
-                )
-                del_fee = (
-                    item.get("delivery_fee")
-                    if item.get("delivery_fee") is not None
-                    else (tracking.get("delivery_fee") if tracking else Decimal("0.00"))
-                )
-
-                if existing_ship:
-                    existing_ship.last_polled_at = datetime.utcnow()
-                    await cls._apply_status_transition(
-                        db=db,
-                        shipment=existing_ship,
-                        new_canonical=canonical,
-                        raw_status=raw_st,
-                        message=(tracking.get("message") if tracking else None) or f"Synced via import ({raw_st})",
-                        location=tracking.get("location") if tracking else None,
-                        source="import",
-                        collected_amount=collected_amt,
-                        delivery_fee=del_fee,
-                    )
-                    updated_count += 1
-                    results.append(
-                        CourierImportItemResult(
-                            identifier=identifier,
-                            action="updated",
-                            consignment_id=existing_ship.consignment_id,
-                            shipment_id=existing_ship.id,
-                            order_id=existing_ship.order_id,
-                            status=existing_ship.status.value,
-                        )
-                    )
-                    continue
-
-                rec_name = item.get("recipient_name") or (tracking.get("recipient_name") if tracking else None)
-                rec_phone = item.get("recipient_phone") or (tracking.get("recipient_phone") if tracking else None)
-                rec_addr = item.get("recipient_address") or (tracking.get("recipient_address") if tracking else None)
-                rec_city = item.get("recipient_city")
-
-                order = await cls._find_or_create_order_for_shipment(
-                    db=db,
-                    tenant_id=tenant_id,
-                    provider=provider,
-                    invoice_number=resolved_inv,
-                    recipient_name=rec_name,
-                    recipient_phone=rec_phone,
-                    recipient_address=rec_addr,
-                    recipient_city=rec_city,
-                    cod_amount=cod_amt,
-                    shipment_status=canonical,
-                )
-
-                shipment = CourierShipment(
-                    tenant_id=tenant_id,
-                    order_id=order.id,
-                    provider=provider,
-                    consignment_id=resolved_cid,
-                    tracking_code=resolved_trk,
-                    invoice_number=resolved_inv or order.order_number,
-                    status=canonical,
-                    raw_status=raw_st,
-                    recipient_name=(rec_name or order.customer_name),
-                    recipient_phone=(rec_phone or order.customer_phone),
-                    recipient_address=(rec_addr or order.shipping_address),
-                    recipient_city=rec_city or order.shipping_city,
-                    cod_amount=cod_amt if cod_amt > Decimal("0.00") else order.total_amount,
-                    delivery_fee=del_fee or Decimal("0.00"),
-                    cod_fee=((cod_amt or order.total_amount) * Decimal("0.01")).quantize(Decimal("0.01")),
-                    last_polled_at=datetime.utcnow(),
-                )
-                db.add(shipment)
-                await db.flush()
-
-                await cls._apply_status_transition(
-                    db=db,
-                    shipment=shipment,
-                    new_canonical=canonical,
-                    raw_status=raw_st,
-                    message=(tracking.get("message") if tracking else None)
-                    or f"Imported existing {provider.value.title()} parcel (CID: {resolved_cid})",
-                    location=tracking.get("location") if tracking else None,
-                    source="import",
-                    collected_amount=collected_amt,
-                    delivery_fee=del_fee,
-                )
-                imported_count += 1
-                results.append(
-                    CourierImportItemResult(
-                        identifier=identifier,
-                        action="imported",
-                        consignment_id=shipment.consignment_id,
-                        shipment_id=shipment.id,
-                        order_id=order.id,
-                        status=shipment.status.value,
-                    )
-                )
-            except Exception as e:
-                await db.rollback()
+            if idx in api_error_by_idx and not item.get("raw_status"):
                 failed_count += 1
                 results.append(
                     CourierImportItemResult(
                         identifier=identifier,
                         action="failed",
-                        error=str(e),
+                        error=api_error_by_idx[idx],
                     )
                 )
+                continue
 
-        cred.last_synced_at = datetime.utcnow()
+            tracking = tracking_by_idx.get(idx)
+            resolved_cid = str(
+                (tracking.get("consignment_id") if tracking else None)
+                or cid
+                or trk
+                or inv
+                or ""
+            ).strip()
+            if not resolved_cid:
+                failed_count += 1
+                results.append(
+                    CourierImportItemResult(
+                        identifier=identifier,
+                        action="failed",
+                        error="Missing consignment ID or tracking code.",
+                    )
+                )
+                continue
+
+            resolved_trk = str(
+                (tracking.get("tracking_code") if tracking else None)
+                or trk
+                or resolved_cid
+            ).strip()
+            resolved_inv = (
+                (tracking.get("invoice_number") if tracking else None)
+                or inv
+            )
+            raw_st = str(
+                (tracking.get("raw_status") if tracking else None)
+                or item.get("raw_status")
+                or ("in_review" if is_mock else "pending")
+            )
+            canonical = tracking["status"] if tracking else cls.map_status(provider, raw_st)
+
+            cod_amt = (
+                item.get("cod_amount")
+                if item.get("cod_amount") is not None
+                else (
+                    tracking.get("cod_amount")
+                    if tracking and tracking.get("cod_amount") is not None
+                    else Decimal("0.00")
+                )
+            )
+            del_fee = (
+                item.get("delivery_fee")
+                if item.get("delivery_fee") is not None
+                else (tracking.get("delivery_fee") if tracking and tracking.get("delivery_fee") is not None else Decimal("0.00"))
+            )
+            cod_fee = (
+                item.get("cod_fee")
+                if item.get("cod_fee") is not None
+                else (cod_amt * Decimal("0.01")).quantize(Decimal("0.01"))
+            )
+            is_delivered = canonical in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED)
+            collected_amt = (
+                item.get("collected_amount")
+                if item.get("collected_amount") is not None
+                else (
+                    tracking.get("collected_amount")
+                    if tracking and tracking.get("collected_amount") is not None and tracking.get("collected_amount") > Decimal("0.00")
+                    else (cod_amt if is_delivered else Decimal("0.00"))
+                )
+            )
+            is_paid_settlement = (
+                is_delivered
+                and str(item.get("payment_status") or "").strip().lower() == "paid"
+            )
+            created_dt = item.get("created_at") or now
+            delivery_dt = item.get("delivery_date") or (created_dt if is_delivered else None)
+
+            existing_ship = ship_by_cid.get(resolved_cid) or ship_by_trk.get(resolved_trk)
+            if existing_ship:
+                if existing_ship.tenant_id != tenant_id:
+                    failed_count += 1
+                    results.append(
+                        CourierImportItemResult(
+                            identifier=identifier,
+                            action="failed",
+                            error="Consignment ID already belongs to another workspace.",
+                        )
+                    )
+                    continue
+
+                changed = (existing_ship.status != canonical) or (existing_ship.raw_status != raw_st)
+                existing_ship.status = canonical
+                existing_ship.raw_status = raw_st
+                existing_ship.last_polled_at = now
+                if del_fee > Decimal("0.00"):
+                    existing_ship.delivery_fee = del_fee
+                if is_delivered:
+                    existing_ship.collected_amount = collected_amt
+                    if not existing_ship.delivery_date:
+                        existing_ship.delivery_date = delivery_dt or now
+                if is_paid_settlement and not existing_ship.is_settled:
+                    existing_ship.is_settled = True
+                    existing_ship.settled_at = delivery_dt or now
+                if item.get("rider_name") and not existing_ship.rider_name:
+                    existing_ship.rider_name = item["rider_name"]
+                if item.get("rider_phone") and not existing_ship.rider_phone:
+                    existing_ship.rider_phone = item["rider_phone"]
+
+                if changed:
+                    new_events.append(
+                        CourierTrackingEvent(
+                            id=str(uuid.uuid4()),
+                            shipment_id=existing_ship.id,
+                            event_status=canonical.value.upper(),
+                            raw_status=raw_st,
+                            message=(tracking.get("message") if tracking else None)
+                            or f"Updated via import ({raw_st})",
+                            location=tracking.get("location") if tracking else None,
+                            source="import",
+                            timestamp=now,
+                        )
+                    )
+
+                updated_count += 1
+                results.append(
+                    CourierImportItemResult(
+                        identifier=identifier,
+                        action="updated",
+                        consignment_id=existing_ship.consignment_id,
+                        shipment_id=existing_ship.id,
+                        order_id=existing_ship.order_id,
+                        status=existing_ship.status.value,
+                    )
+                )
+                continue
+
+            rec_name = (item.get("recipient_name") or (tracking.get("recipient_name") if tracking else None) or "Courier Customer").strip()
+            rec_phone = (item.get("recipient_phone") or (tracking.get("recipient_phone") if tracking else None) or "01000000000").strip()
+            rec_addr = (item.get("recipient_address") or (tracking.get("recipient_address") if tracking else None) or "Imported from courier").strip()
+            rec_city = item.get("recipient_city")
+
+            order = order_by_inv.get(resolved_inv) if resolved_inv else None
+            if not order:
+                if is_delivered:
+                    order_status = OrderStatus.DELIVERED.value
+                    pay_status = PaymentStatus.PAID.value
+                elif canonical == ShipmentStatus.RETURNED:
+                    order_status = OrderStatus.RETURNED.value
+                    pay_status = PaymentStatus.PENDING.value
+                elif canonical == ShipmentStatus.CANCELLED:
+                    order_status = OrderStatus.CANCELLED.value
+                    pay_status = PaymentStatus.PENDING.value
+                else:
+                    order_status = OrderStatus.IN_COURIER.value
+                    pay_status = PaymentStatus.PENDING.value
+
+                order_num = (resolved_inv or f"{provider.value[:3].upper()}-{resolved_cid}")[:50]
+                order = Order(
+                    id=str(uuid.uuid4()),
+                    tenant_id=tenant_id,
+                    order_number=order_num,
+                    source=OrderSource.API.value,
+                    status=order_status,
+                    payment_method=PaymentMethod.COD.value,
+                    payment_status=pay_status,
+                    customer_name=rec_name[:255],
+                    customer_phone=rec_phone[:50],
+                    shipping_address=rec_addr,
+                    shipping_city=rec_city[:100] if rec_city else None,
+                    subtotal=cod_amt,
+                    total_amount=cod_amt,
+                    external_order_id=resolved_inv[:100] if resolved_inv else None,
+                    internal_notes=f"Imported from {provider.value.title()} export",
+                    order_date=created_dt,
+                    created_at=created_dt,
+                    updated_at=delivery_dt or created_dt,
+                )
+                new_orders.append(order)
+                order_by_inv[order_num] = order
+
+            shipment = CourierShipment(
+                id=str(uuid.uuid4()),
+                tenant_id=tenant_id,
+                order_id=order.id,
+                provider=provider,
+                consignment_id=resolved_cid[:100],
+                tracking_code=resolved_trk[:100] if resolved_trk else None,
+                invoice_number=(resolved_inv or order.order_number)[:100],
+                status=canonical,
+                raw_status=raw_st[:100],
+                recipient_name=rec_name[:255],
+                recipient_phone=rec_phone[:50],
+                recipient_address=rec_addr,
+                recipient_city=(rec_city or order.shipping_city)[:100] if (rec_city or order.shipping_city) else None,
+                cod_amount=cod_amt if cod_amt > Decimal("0.00") else order.total_amount,
+                collected_amount=collected_amt,
+                delivery_fee=del_fee,
+                cod_fee=cod_fee,
+                is_settled=is_paid_settlement,
+                settled_at=(delivery_dt or now) if is_paid_settlement else None,
+                delivery_date=delivery_dt,
+                last_polled_at=now,
+                rider_name=item["rider_name"][:150] if item.get("rider_name") else None,
+                rider_phone=item["rider_phone"][:50] if item.get("rider_phone") else None,
+                notes=item.get("notes"),
+                created_at=created_dt,
+                updated_at=delivery_dt or created_dt,
+            )
+            new_shipments.append(shipment)
+            ship_by_cid[resolved_cid] = shipment
+            if resolved_trk:
+                ship_by_trk[resolved_trk] = shipment
+
+            new_events.append(
+                CourierTrackingEvent(
+                    id=str(uuid.uuid4()),
+                    shipment_id=shipment.id,
+                    event_status=canonical.value.upper(),
+                    raw_status=raw_st[:100],
+                    message=(tracking.get("message") if tracking else None)
+                    or f"Imported existing {provider.value.title()} parcel (CID: {resolved_cid})",
+                    location=tracking.get("location") if tracking else None,
+                    source="import",
+                    timestamp=delivery_dt or created_dt,
+                )
+            )
+            imported_count += 1
+            results.append(
+                CourierImportItemResult(
+                    identifier=identifier,
+                    action="imported",
+                    consignment_id=shipment.consignment_id,
+                    shipment_id=shipment.id,
+                    order_id=order.id,
+                    status=shipment.status.value,
+                )
+            )
+
+        if new_orders:
+            db.add_all(new_orders)
+            await db.flush()
+        if new_shipments:
+            db.add_all(new_shipments)
+            await db.flush()
+        if new_events:
+            db.add_all(new_events)
+        cred.last_synced_at = now
+        cred.last_sync_error = None
         await db.commit()
         await delete_cache(f"courier:kpis:{tenant_id}")
         await delete_cache_prefix(f"overview:{tenant_id}:")

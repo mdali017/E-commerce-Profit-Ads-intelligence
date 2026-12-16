@@ -14,8 +14,9 @@ export async function apiClient<T>(
 ): Promise<T> {
   const { requiresAuth = true, requiresTenant = false, headers = {}, ...rest } = options;
 
+  const isFormData = typeof FormData !== "undefined" && rest.body instanceof FormData;
   const reqHeaders: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(headers as Record<string, string>),
   };
 

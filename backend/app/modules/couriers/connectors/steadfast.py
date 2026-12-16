@@ -35,6 +35,7 @@ class SteadfastConnector(BaseCourierConnector):
         """
         Maps all Steadfast delivery_status strings to canonical platform ShipmentStatus.
         """
+        normalized = (raw_status or "").lower().strip().replace(" ", "_").replace("-", "_")
         mapping = {
             "in_review": ShipmentStatus.BOOKED,
             "pending": ShipmentStatus.BOOKED,
@@ -42,10 +43,14 @@ class SteadfastConnector(BaseCourierConnector):
             "picked_up": ShipmentStatus.IN_TRANSIT,
             "in_transit": ShipmentStatus.IN_TRANSIT,
             "hold": ShipmentStatus.PENDING,
+            "no_defined": ShipmentStatus.PENDING,
             "delivered_approval_pending": ShipmentStatus.IN_TRANSIT,
             "delivered": ShipmentStatus.DELIVERED,
             "partial_delivered_approval_pending": ShipmentStatus.IN_TRANSIT,
             "partial_delivered": ShipmentStatus.PARTIALLY_DELIVERED,
+            "partially_delivered": ShipmentStatus.PARTIALLY_DELIVERED,
+            "partially_delivered_approval_pending": ShipmentStatus.IN_TRANSIT,
+            "partial_delivery": ShipmentStatus.PARTIALLY_DELIVERED,
             "cancelled_approval_pending": ShipmentStatus.IN_TRANSIT,
             "cancelled": ShipmentStatus.CANCELLED,
             "cancelled_order": ShipmentStatus.CANCELLED,
@@ -54,7 +59,7 @@ class SteadfastConnector(BaseCourierConnector):
             "unknown_approval_pending": ShipmentStatus.PENDING,
             "unknown": ShipmentStatus.PENDING,
         }
-        return mapping.get((raw_status or "").lower().strip(), ShipmentStatus.IN_TRANSIT)
+        return mapping.get(normalized, ShipmentStatus.IN_TRANSIT)
 
     async def create_parcel(
         self,
