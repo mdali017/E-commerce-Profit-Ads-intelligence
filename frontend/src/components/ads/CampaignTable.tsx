@@ -1,21 +1,59 @@
 "use client";
 
-import { CampaignPerformanceItem } from "@/types";
+import { useState } from "react";
+import { CampaignPerformanceItem, UpdateMetaEntityInput } from "@/types";
 import {
-  TrendingUp,
   AlertTriangle,
   CheckCircle2,
   Percent,
   Layers,
-  ArrowUpRight,
+  Power,
+  Pencil,
+  Check,
+  X,
+  Loader2,
+  ChevronRight,
 } from "lucide-react";
 
 interface CampaignTableProps {
   campaigns: CampaignPerformanceItem[];
   loading: boolean;
+  updatingCampaignId?: string | null;
+  onToggleStatus: (campaignId: string, nextStatus: "ACTIVE" | "PAUSED") => void;
+  onUpdateBudget: (campaignId: string, input: UpdateMetaEntityInput) => Promise<void>;
+  onInspectCampaign: (campaign: CampaignPerformanceItem) => void;
 }
 
-export function CampaignTable({ campaigns, loading }: CampaignTableProps) {
+export function CampaignTable({
+  campaigns,
+  loading,
+  updatingCampaignId,
+  onToggleStatus,
+  onUpdateBudget,
+  onInspectCampaign,
+}: CampaignTableProps) {
+  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
+  const [budgetDraft, setBudgetDraft] = useState<string>("");
+  const [budgetKind, setBudgetKind] = useState<"daily_budget" | "lifetime_budget">("daily_budget");
+
+  const startEditBudget = (c: CampaignPerformanceItem) => {
+    const kind: "daily_budget" | "lifetime_budget" =
+      c.daily_budget != null || c.lifetime_budget == null ? "daily_budget" : "lifetime_budget";
+    const currentAmount = kind === "daily_budget" ? c.daily_budget ?? 0 : c.lifetime_budget ?? 0;
+    setEditingBudgetId(c.campaign_id);
+    setBudgetKind(kind);
+    setBudgetDraft(currentAmount > 0 ? String(currentAmount) : "");
+  };
+
+  const handleSaveBudget = async (campaignId: string) => {
+    const numeric = Number(budgetDraft);
+    if (!Number.isFinite(numeric) || numeric <= 0) return;
+    await onUpdateBudget(
+      campaignId,
+      budgetKind === "daily_budget" ? { daily_budget: numeric } : { lifetime_budget: numeric }
+    );
+    setEditingBudgetId(null);
+  };
   if (loading) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 space-y-4 animate-pulse">
@@ -49,19 +87,27 @@ export function CampaignTable({ campaigns, loading }: CampaignTableProps) {
           <thead className="bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 uppercase font-semibold text-[11px] tracking-wider">
             <tr>
               <th className="px-5 py-3.5">Campaign Name</th>
-              <th className="px-4 py-3.5 text-center">Status</th>
+              <th className="px-4 py-3.5 text-center">On / Off</th>
+              <th className="px-4 py-3.5 text-right">Budget</th>
               <th className="px-4 py-3.5 text-right">Ad Spend</th>
               <th className="px-4 py-3.5 text-right">Clicks (CPC)</th>
               <th className="px-4 py-3.5 text-right">Meta Claimed ROAS</th>
               <th className="px-4 py-3.5 text-right">Actual Delivered ROAS</th>
               <th className="px-4 py-3.5 text-right">Blended POAS</th>
-              <th className="px-5 py-3.5 text-center">Ground Truth Verification</th>
+              <th className="px-4 py-3.5 text-center">Ground Truth</th>
+              <th className="px-5 py-3.5 text-center">Ad Sets</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
             {campaigns.map((c) => {
               const isProfitable = c.blended_poas >= 1.0;
               const hasInflation = c.roas_inflation_percent > 20;
+              const isUpdating = updatingCampaignId === c.campaign_id;
+              const isEditingBudget = editingBudgetId === c.campaign_id;
+              const nextStatus = c.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
+              const budgetAmount = c.daily_budget ?? c.lifetime_budget;
+              const budgetLabel =
+                c.daily_budget != null ? "Daily" : c.lifetime_budget != null ? "Lifetime" : "Daily";
 
               return (
                 <tr
@@ -70,25 +116,93 @@ export function CampaignTable({ campaigns, loading }: CampaignTableProps) {
                 >
                   {/* Campaign Name */}
                   <td className="px-5 py-3.5">
-                    <div className="font-bold text-slate-900 dark:text-white max-w-[220px] truncate">
-                      {c.campaign_name}
-                    </div>
-                    <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                      ID: {c.campaign_id}
-                    </div>
+                    <button
+                      onClick={() => onInspectCampaign(c)}
+                      className="text-left group cursor-pointer"
+                      title="Ad Sets ও Ads দেখতে ক্লিক করুন"
+                    >
+                      <div className="font-bold text-slate-900 dark:text-white max-w-[220px] truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                        {c.campaign_name}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono mt-0.5">
+                        <span>ID: {c.campaign_id}</span>
+                        {c.objective && (
+                          <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 font-sans">
+                            {c.objective}
+                          </span>
+                        )}
+                      </div>
+                    </button>
                   </td>
 
-                  {/* Status */}
+                  {/* Status On / Off Toggle */}
                   <td className="px-4 py-3.5 text-center">
-                    <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full font-bold border inline-block ${
+                    <button
+                      onClick={() => onToggleStatus(c.campaign_id, nextStatus)}
+                      disabled={isUpdating}
+                      className={`inline-flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full font-bold border transition-all cursor-pointer disabled:opacity-50 ${
                         c.status === "ACTIVE"
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border-slate-200"
+                          ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-400 border-slate-200 dark:border-slate-700"
                       }`}
+                      title={c.status === "ACTIVE" ? "Pause campaign" : "Activate campaign"}
                     >
-                      {c.status}
-                    </span>
+                      {isUpdating ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Power className="w-3 h-3" />
+                      )}
+                      {c.status === "ACTIVE" ? "ON" : "OFF"}
+                    </button>
+                  </td>
+
+                  {/* Live Budget Editor */}
+                  <td className="px-4 py-3.5 text-right">
+                    {isEditingBudget ? (
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <input
+                          type="number"
+                          min={1}
+                          value={budgetDraft}
+                          onChange={(e) => setBudgetDraft(e.target.value)}
+                          className="w-20 px-1.5 py-1 text-xs rounded border border-indigo-400 bg-white dark:bg-slate-950 text-slate-900 dark:text-white outline-none text-right"
+                          placeholder="৳"
+                        />
+                        <button
+                          onClick={() => handleSaveBudget(c.campaign_id)}
+                          disabled={isUpdating}
+                          className="p-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                          title="Save budget"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={() => setEditingBudgetId(null)}
+                          className="p-1 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                          title="Cancel"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <div>
+                          <div className="font-bold text-slate-800 dark:text-slate-200">
+                            {budgetAmount != null ? `৳${Number(budgetAmount).toFixed(0)}` : "Ad Set"}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {budgetAmount != null ? `${budgetLabel} budget` : "Level budget"}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => startEditBudget(c)}
+                          className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-indigo-500 cursor-pointer"
+                          title="বাজেট পরিবর্তন করুন"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
                   </td>
 
                   {/* Ad Spend */}
@@ -152,7 +266,7 @@ export function CampaignTable({ campaigns, loading }: CampaignTableProps) {
                   </td>
 
                   {/* Ground-Truth Gap Badge */}
-                  <td className="px-5 py-3.5 text-center">
+                  <td className="px-4 py-3.5 text-center">
                     {hasInflation ? (
                       <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200/80">
                         <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400" />
@@ -164,6 +278,18 @@ export function CampaignTable({ campaigns, loading }: CampaignTableProps) {
                         Accurate
                       </span>
                     )}
+                  </td>
+
+                  {/* Ad Sets Drilldown */}
+                  <td className="px-5 py-3.5 text-center">
+                    <button
+                      onClick={() => onInspectCampaign(c)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-900/60 border border-indigo-200/80 dark:border-indigo-800/60 transition-colors cursor-pointer"
+                    >
+                      <Layers className="w-3 h-3" />
+                      Ad Sets
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
                   </td>
                 </tr>
               );

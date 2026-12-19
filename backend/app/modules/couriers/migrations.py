@@ -80,6 +80,12 @@ async def ensure_courier_schema(engine: AsyncEngine) -> None:
                             f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col_name} {pg_type}"
                         )
                     )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_courier_shipments_tenant_created "
+                    "ON courier_shipments (tenant_id, created_at DESC)"
+                )
+            )
     else:
         # SQLite fallback: inspect existing columns via PRAGMA table_info
         async with engine.begin() as conn:
@@ -93,4 +99,10 @@ async def ensure_courier_schema(engine: AsyncEngine) -> None:
                         await conn.execute(
                             text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {sqlite_type}")
                         )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_courier_shipments_tenant_created "
+                    "ON courier_shipments (tenant_id, created_at)"
+                )
+            )
 

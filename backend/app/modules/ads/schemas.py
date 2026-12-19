@@ -1,6 +1,6 @@
 from decimal import Decimal
 from datetime import datetime, date
-from typing import List, Optional
+from typing import List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -60,6 +60,9 @@ class CampaignPerformanceItem(BaseModel):
     campaign_id: str
     campaign_name: str
     status: str
+    objective: Optional[str] = None
+    daily_budget: Optional[Decimal] = None
+    lifetime_budget: Optional[Decimal] = None
     spend: Decimal
     impressions: int
     clicks: int
@@ -101,4 +104,59 @@ class AdsKPIStats(BaseModel):
     delivered_orders: int
     returned_orders: int
     delivery_rate_percent: float
+
+
+# ==========================================
+# Meta Campaign / AdSet / Ad Management Schemas
+# ==========================================
+class UpdateMetaEntityRequest(BaseModel):
+    status: Optional[Literal["ACTIVE", "PAUSED"]] = None
+    daily_budget: Optional[Decimal] = Field(None, gt=Decimal("0"))
+    lifetime_budget: Optional[Decimal] = Field(None, gt=Decimal("0"))
+
+
+class MetaEntityUpdateResponse(BaseModel):
+    entity_id: str
+    entity_type: str  # "campaign", "adset", "ad"
+    status: Optional[str] = None
+    daily_budget: Optional[Decimal] = None
+    lifetime_budget: Optional[Decimal] = None
+    mode: str = "live"
+    message: str
+
+
+class MetaAdSetItem(BaseModel):
+    adset_id: str
+    campaign_id: str
+    name: str
+    status: str
+    effective_status: Optional[str] = None
+    daily_budget: Optional[Decimal] = None
+    lifetime_budget: Optional[Decimal] = None
+    optimization_goal: Optional[str] = None
+    spend: Decimal = Decimal("0.00")
+    impressions: int = 0
+    clicks: int = 0
+    cpc: Decimal = Decimal("0.00")
+    ctr: float = 0.0
+    purchases: int = 0
+    conversion_value: Decimal = Decimal("0.00")
+
+
+class MetaAdItem(BaseModel):
+    ad_id: str
+    adset_id: str
+    name: str
+    status: str
+    effective_status: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    creative_title: Optional[str] = None
+    creative_body: Optional[str] = None
+    spend: Decimal = Decimal("0.00")
+    impressions: int = 0
+    clicks: int = 0
+    cpc: Decimal = Decimal("0.00")
+    ctr: float = 0.0
+    purchases: int = 0
+    conversion_value: Decimal = Decimal("0.00")
 

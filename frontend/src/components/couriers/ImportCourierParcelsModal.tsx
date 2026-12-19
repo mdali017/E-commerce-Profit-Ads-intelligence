@@ -15,6 +15,7 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertCircle,
+  Loader2,
 } from "lucide-react";
 
 interface ImportCourierParcelsModalProps {
@@ -242,6 +243,25 @@ export function ImportCourierParcelsModal({
                 </div>
               )}
             </>
+          )}
+
+          {submitting && (
+            <div className="p-4 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 space-y-2.5">
+              <div className="flex items-center gap-2.5 text-xs font-bold text-indigo-800 dark:text-indigo-200">
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span>
+                  {mode === "file"
+                    ? "Uploading & importing parcels into ProfitPulse..."
+                    : "Fetching live tracking & importing parcels..."}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-indigo-200/70 dark:bg-indigo-900/60 overflow-hidden">
+                <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-indigo-500 via-violet-500 to-emerald-500 animate-pulse" />
+              </div>
+              <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                Matching existing orders, saving parcel history & syncing KPIs. Large exports (1,000+ rows) typically take 10–20 seconds—please keep this window open.
+              </p>
+            </div>
           )}
 
           {error && (

@@ -1,15 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   CourierShipment,
   CourierKPIStats,
   CourierCredential,
+  PaginatedCourierShipmentsResponse,
 } from "@/types";
 import { couriersApi } from "@/lib/couriers";
+import { authStorage } from "@/lib/auth";
 import { jobsApi, BackgroundJob } from "@/lib/jobs";
-import { getSessionCache, setSessionCache } from "@/lib/swr";
+import { getSessionCache, setSessionCache, clearSessionCache } from "@/lib/swr";
 import { CourierStats } from "@/components/couriers/CourierStats";
 import { ShipmentTable } from "@/components/couriers/ShipmentTable";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
@@ -33,13 +35,23 @@ import {
   Upload,
 } from "lucide-react";
 
-const COURIER_CACHE_KEY = "profitpulse_courier_cache";
+const COURIER_PAGE_CACHE_PREFIX = "profitpulse_courier_page_v2_";
+const COURIER_SUMMARY_CACHE_PREFIX = "profitpulse_courier_summary_v2_";
+const COURIER_STALE_MS = 30000;
 
-interface CourierCacheData {
-  shipments: CourierShipment[];
+interface CachedPageEntry {
+  data: PaginatedCourierShipmentsResponse;
+  fetchedAt: number;
+}
+
+interface CourierSummaryCache {
   kpis: CourierKPIStats | null;
   credentials: CourierCredential[];
+  fetchedAt: number;
 }
+
+// Fast in-memory SWR cache for instant 0ms tab & page switching across renders
+const memoryPageCache = new Map<string, CachedPageEntry>();
 
 const STATUS_TABS = [
   { id: "all", label: "All Parcels" },
@@ -56,17 +68,32 @@ export default function CouriersPage() {
   const [kpis, setKpis] = useState<CourierKPIStats | null>(null);
   const [credentials, setCredentials] = useState<CourierCredential[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetching, setFetching] = useState(false);
   const [polling, setPolling] = useState(false);
   const [activeJob, setActiveJob] = useState<BackgroundJob | null>(null);
   const [pollNote, setPollNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters state
+  // Pagination & Filters state
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [selectedStatus, setSelectedStatus] = useState("all");
   const [providerFilter, setProviderFilter] = useState("all");
   const [settlementFilter, setSettlementFilter] = useState("all");
   const [daysFilter, setDaysFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  useEffect(() => {
+    if (debouncedSearch === search) return;
+    const t = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [search, debouncedSearch]);
 
   // Modals state
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -76,12 +103,51 @@ export default function CouriersPage() {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
 
-  const loadData = useCallback(async (silent = false) => {
-    if (!silent && shipments.length === 0) setLoading(true);
-    setError(null);
-    try {
-      const [shipmentsData, kpisData, credsData] = await Promise.all([
-        couriersApi.getShipments({
+  const activeQueryKeyRef = useRef<string>("");
+
+  const buildPageCacheKey = useCallback(
+    (targetPage: number) => {
+      const tid = authStorage.getActiveTenantId() || "default";
+      const q = debouncedSearch.trim().toLowerCase();
+      return `${COURIER_PAGE_CACHE_PREFIX}${tid}_${selectedStatus}_${providerFilter}_${settlementFilter}_${daysFilter}_${pageSize}_${targetPage}_${q}`;
+    },
+    [selectedStatus, providerFilter, settlementFilter, daysFilter, pageSize, debouncedSearch]
+  );
+
+  const readCachedPage = useCallback((cacheKey: string): CachedPageEntry | null => {
+    const mem = memoryPageCache.get(cacheKey);
+    if (mem) return mem;
+    const sess = getSessionCache<CachedPageEntry>(cacheKey);
+    if (sess) {
+      memoryPageCache.set(cacheKey, sess);
+      return sess;
+    }
+    return null;
+  }, []);
+
+  const writeCachedPage = useCallback(
+    (cacheKey: string, data: PaginatedCourierShipmentsResponse, persistSession: boolean) => {
+      const entry: CachedPageEntry = { data, fetchedAt: Date.now() };
+      memoryPageCache.set(cacheKey, entry);
+      if (persistSession && !debouncedSearch.trim()) {
+        setSessionCache<CachedPageEntry>(cacheKey, entry);
+      }
+    },
+    [debouncedSearch]
+  );
+
+  const invalidateCourierCache = useCallback(() => {
+    memoryPageCache.clear();
+    clearSessionCache(COURIER_PAGE_CACHE_PREFIX);
+    clearSessionCache(COURIER_SUMMARY_CACHE_PREFIX);
+  }, []);
+
+  const prefetchPage = useCallback(
+    async (targetPage: number) => {
+      const cacheKey = buildPageCacheKey(targetPage);
+      if (readCachedPage(cacheKey)) return;
+      try {
+        const pageData = await couriersApi.getShipmentsPaginated({
           status: selectedStatus !== "all" ? selectedStatus : undefined,
           provider: providerFilter !== "all" ? providerFilter : undefined,
           is_settled:
@@ -91,52 +157,177 @@ export default function CouriersPage() {
               ? false
               : undefined,
           days: daysFilter !== "all" ? Number(daysFilter) : undefined,
-          search: search.trim() || undefined,
-        }),
+          search: debouncedSearch.trim() || undefined,
+          page: targetPage,
+          page_size: pageSize,
+        });
+        writeCachedPage(cacheKey, pageData, targetPage <= 3);
+      } catch {
+        // Silent background prefetch failure is safe to ignore
+      }
+    },
+    [
+      buildPageCacheKey,
+      readCachedPage,
+      writeCachedPage,
+      selectedStatus,
+      providerFilter,
+      settlementFilter,
+      daysFilter,
+      debouncedSearch,
+      pageSize,
+    ]
+  );
+
+  const loadShipmentsOnly = useCallback(
+    async (silent = false) => {
+      const cacheKey = buildPageCacheKey(page);
+      activeQueryKeyRef.current = cacheKey;
+      if (!silent) {
+        setFetching(true);
+      }
+      setError(null);
+      try {
+        const pageData = await couriersApi.getShipmentsPaginated({
+          status: selectedStatus !== "all" ? selectedStatus : undefined,
+          provider: providerFilter !== "all" ? providerFilter : undefined,
+          is_settled:
+            settlementFilter === "settled"
+              ? true
+              : settlementFilter === "unsettled"
+              ? false
+              : undefined,
+          days: daysFilter !== "all" ? Number(daysFilter) : undefined,
+          search: debouncedSearch.trim() || undefined,
+          page,
+          page_size: pageSize,
+        });
+
+        writeCachedPage(cacheKey, pageData, page <= 3);
+
+        // Ignore stale response if user already switched tabs/pages while request was in flight
+        if (activeQueryKeyRef.current !== cacheKey) {
+          return pageData;
+        }
+
+        setShipments(pageData.items);
+        setTotal(pageData.total);
+        setTotalPages(pageData.total_pages);
+        if (pageData.page !== page) {
+          setPage(pageData.page);
+        }
+        const now = new Date();
+        setLastUpdatedAt(now);
+        setNextUpdateAt(new Date(now.getTime() + COURIER_AUTO_REFRESH_MS));
+
+        if (pageData.page < pageData.total_pages) {
+          setTimeout(() => {
+            prefetchPage(pageData.page + 1);
+          }, 150);
+        }
+        return pageData;
+      } catch (err: any) {
+        if (activeQueryKeyRef.current === cacheKey) {
+          console.error("Failed to load courier shipments:", err);
+          setError(
+            err?.message ||
+              "Failed to load courier data. Ensure backend is running and workspace is active."
+          );
+        }
+        return null;
+      } finally {
+        if (activeQueryKeyRef.current === cacheKey) {
+          setLoading(false);
+          setFetching(false);
+        }
+      }
+    },
+    [
+      buildPageCacheKey,
+      writeCachedPage,
+      prefetchPage,
+      page,
+      pageSize,
+      selectedStatus,
+      providerFilter,
+      settlementFilter,
+      daysFilter,
+      debouncedSearch,
+    ]
+  );
+
+  const loadSummary = useCallback(async () => {
+    const tid = authStorage.getActiveTenantId() || "default";
+    const summaryKey = `${COURIER_SUMMARY_CACHE_PREFIX}${tid}`;
+    try {
+      const [kpisData, credsData] = await Promise.all([
         couriersApi.getCourierKPIs(),
         couriersApi.getCredentials().catch(() => [] as CourierCredential[]),
       ]);
-
-      setShipments(shipmentsData);
       setKpis(kpisData);
       setCredentials(credsData);
-      const now = new Date();
-      setLastUpdatedAt(now);
-      setNextUpdateAt(new Date(now.getTime() + COURIER_AUTO_REFRESH_MS));
-      if (selectedStatus === "all" && providerFilter === "all" && settlementFilter === "all" && daysFilter === "all" && !search) {
-        setSessionCache<CourierCacheData>(COURIER_CACHE_KEY, {
-          shipments: shipmentsData,
-          kpis: kpisData,
-          credentials: credsData,
-        });
-      }
-    } catch (err: any) {
-      console.error("Failed to load courier shipments:", err);
-      setError(
-        err?.message ||
-          "Failed to load courier data. Ensure backend is running and workspace is active."
-      );
-    } finally {
-      setLoading(false);
+      setSessionCache<CourierSummaryCache>(summaryKey, {
+        kpis: kpisData,
+        credentials: credsData,
+        fetchedAt: Date.now(),
+      });
+      return { kpisData, credsData };
+    } catch {
+      return null;
     }
-  }, [selectedStatus, providerFilter, settlementFilter, daysFilter, search, shipments.length]);
+  }, []);
 
+  const loadData = useCallback(
+    async (silent = false, forceInvalidate = false) => {
+      if (forceInvalidate) {
+        invalidateCourierCache();
+      }
+      await Promise.all([loadShipmentsOnly(silent), loadSummary()]);
+    },
+    [invalidateCourierCache, loadShipmentsOnly, loadSummary]
+  );
+
+  // Hydrate summary cache + load initial summary (KPIs & credentials) once on mount
   useEffect(() => {
-    // 1. Immediately hydrate from client session cache for 0ms instant render
-    const cached = getSessionCache<CourierCacheData>(COURIER_CACHE_KEY);
-    if (cached && selectedStatus === "all" && providerFilter === "all") {
-      setShipments(cached.shipments);
-      setKpis(cached.kpis);
-      setCredentials(cached.credentials);
-      setLoading(false);
+    const tid = authStorage.getActiveTenantId() || "default";
+    const summaryKey = `${COURIER_SUMMARY_CACHE_PREFIX}${tid}`;
+    const cachedSummary = getSessionCache<CourierSummaryCache>(summaryKey);
+    if (cachedSummary) {
+      setKpis(cachedSummary.kpis);
+      setCredentials(cachedSummary.credentials);
     }
-    // 2. Silently revalidate fresh metrics in background
-    loadData(!!cached);
-  }, [loadData]);
+    loadSummary();
+  }, [loadSummary]);
+
+  // Instant 0ms SWR hydration on tab/page/filter change; only fetch if missing or stale
+  useEffect(() => {
+    const cacheKey = buildPageCacheKey(page);
+    const cached = readCachedPage(cacheKey);
+    if (cached) {
+      activeQueryKeyRef.current = cacheKey;
+      setShipments(cached.data.items);
+      setTotal(cached.data.total);
+      setTotalPages(cached.data.total_pages);
+      setLoading(false);
+      setFetching(false);
+
+      const isFresh = Date.now() - cached.fetchedAt < COURIER_STALE_MS;
+      if (!isFresh) {
+        loadShipmentsOnly(true);
+      } else if (cached.data.page < cached.data.total_pages) {
+        setTimeout(() => {
+          prefetchPage(cached.data.page + 1);
+        }, 150);
+      }
+      return;
+    }
+
+    loadShipmentsOnly(false);
+  }, [buildPageCacheKey, readCachedPage, loadShipmentsOnly, prefetchPage, page]);
 
   // Workspace switcher support
   useEffect(() => {
-    const handler = () => loadData();
+    const handler = () => loadData(false, true);
     window.addEventListener("tenantChanged", handler);
     return () => window.removeEventListener("tenantChanged", handler);
   }, [loadData]);
@@ -144,7 +335,7 @@ export default function CouriersPage() {
   // Silent auto-refresh every 45 seconds
   useEffect(() => {
     const interval = setInterval(() => {
-      loadData(true);
+      loadData(true, false);
     }, COURIER_AUTO_REFRESH_MS);
     return () => clearInterval(interval);
   }, [loadData]);
@@ -159,7 +350,7 @@ export default function CouriersPage() {
     if (selectedShipment?.id === shipmentId) {
       setSelectedShipment(updated);
     }
-    await loadData();
+    await loadData(false, true);
   };
 
   const activeCredentials = credentials.filter((c) => c.is_active);
@@ -191,7 +382,7 @@ export default function CouriersPage() {
             `Courier sync complete: matched ${summary.matched_orders || 0} order(s), checked ${summary.checked || 0} parcel(s), updated ${summary.updated || 0}.`
         );
       }
-      await loadData();
+      await loadData(false, true);
     } catch (err: any) {
       setPollNote(err?.message || "Courier sync failed.");
     } finally {
@@ -330,7 +521,10 @@ export default function CouriersPage() {
       <CourierStats
         stats={kpis}
         selectedStatus={selectedStatus}
-        onSelectStatus={(st) => setSelectedStatus(st)}
+        onSelectStatus={(st) => {
+          setSelectedStatus(st);
+          setPage(1);
+        }}
       />
 
       {/* Status Filter Tabs */}
@@ -349,7 +543,10 @@ export default function CouriersPage() {
           return (
             <button
               key={tab.id}
-              onClick={() => setSelectedStatus(tab.id)}
+              onClick={() => {
+                setSelectedStatus(tab.id);
+                setPage(1);
+              }}
               className={`px-4 py-2.5 rounded-xl font-bold whitespace-nowrap transition-all flex items-center gap-2 ${
                 isActive
                   ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs"
@@ -387,7 +584,10 @@ export default function CouriersPage() {
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <select
             value={providerFilter}
-            onChange={(e) => setProviderFilter(e.target.value)}
+            onChange={(e) => {
+              setProviderFilter(e.target.value);
+              setPage(1);
+            }}
             className="text-xs px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden"
           >
             <option value="all">All Couriers</option>
@@ -398,7 +598,10 @@ export default function CouriersPage() {
 
           <select
             value={settlementFilter}
-            onChange={(e) => setSettlementFilter(e.target.value)}
+            onChange={(e) => {
+              setSettlementFilter(e.target.value);
+              setPage(1);
+            }}
             className="text-xs px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden"
           >
             <option value="all">All Settlements</option>
@@ -408,7 +611,10 @@ export default function CouriersPage() {
 
           <select
             value={daysFilter}
-            onChange={(e) => setDaysFilter(e.target.value)}
+            onChange={(e) => {
+              setDaysFilter(e.target.value);
+              setPage(1);
+            }}
             className="text-xs px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden"
           >
             <option value="all">All Time</option>
@@ -423,6 +629,16 @@ export default function CouriersPage() {
       <ShipmentTable
         shipments={shipments}
         loading={loading}
+        fetching={fetching}
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        totalPages={totalPages}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
         onViewShipment={handleViewShipment}
         onSyncShipment={handleSyncShipment}
         connectedProviders={activeCredentials.map((c) => c.provider)}
@@ -432,14 +648,14 @@ export default function CouriersPage() {
       <ConfigureCourierModal
         isOpen={isConfigModalOpen}
         onClose={() => setIsConfigModalOpen(false)}
-        onSaved={loadData}
+        onSaved={() => loadData(false, true)}
       />
 
       {/* Import Existing / Portal Parcels Modal */}
       <ImportCourierParcelsModal
         isOpen={isImportModalOpen}
         onClose={() => setIsImportModalOpen(false)}
-        onImported={loadData}
+        onImported={() => loadData(false, true)}
         credentials={credentials}
       />
 
@@ -453,7 +669,7 @@ export default function CouriersPage() {
         }}
         onUpdated={(updated) => {
           setSelectedShipment(updated);
-          loadData();
+          loadData(true, true);
         }}
       />
 

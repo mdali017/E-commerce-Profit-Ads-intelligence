@@ -89,6 +89,7 @@ class CourierShipment(Base):
     __table_args__ = (
         Index("ix_courier_shipments_poll", "tenant_id", "status", "last_polled_at"),
         Index("ix_courier_shipments_order", "tenant_id", "order_id"),
+        Index("ix_courier_shipments_tenant_created", "tenant_id", "created_at"),
     )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))

@@ -687,6 +687,14 @@ export interface CourierImportResponse {
   results: CourierImportItemResult[];
 }
 
+export interface PaginatedCourierShipmentsResponse {
+  items: CourierShipment[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
 export interface PathaoStore {
   store_id: number;
   store_name: string;
@@ -885,6 +893,9 @@ export interface CampaignPerformanceItem {
   campaign_id: string;
   campaign_name: string;
   status: string;
+  objective?: string | null;
+  daily_budget?: number | null;
+  lifetime_budget?: number | null;
   spend: number;
   impressions: number;
   clicks: number;
@@ -903,6 +914,58 @@ export interface CampaignPerformanceItem {
   actual_delivered_roas: number;
   blended_poas: number;
   roas_inflation_percent: number;
+}
+
+export interface UpdateMetaEntityInput {
+  status?: "ACTIVE" | "PAUSED";
+  daily_budget?: number;
+  lifetime_budget?: number;
+}
+
+export interface MetaEntityUpdateResponse {
+  entity_id: string;
+  entity_type: string;
+  status?: string | null;
+  daily_budget?: number | null;
+  lifetime_budget?: number | null;
+  mode: string;
+  message: string;
+}
+
+export interface MetaAdSetItem {
+  adset_id: string;
+  campaign_id: string;
+  name: string;
+  status: string;
+  effective_status?: string | null;
+  daily_budget?: number | null;
+  lifetime_budget?: number | null;
+  optimization_goal?: string | null;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  cpc: number;
+  ctr: number;
+  purchases: number;
+  conversion_value: number;
+}
+
+export interface MetaAdItem {
+  ad_id: string;
+  adset_id: string;
+  name: string;
+  status: string;
+  effective_status?: string | null;
+  thumbnail_url?: string | null;
+  creative_title?: string | null;
+  creative_body?: string | null;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  cpc: number;
+  ctr: number;
+  purchases: number;
+  conversion_value: number;
 }
 
 export interface AdsKPIStats {

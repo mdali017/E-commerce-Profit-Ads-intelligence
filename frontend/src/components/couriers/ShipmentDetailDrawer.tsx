@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { CourierShipment, ShipmentStatus } from "@/types";
 import { couriersApi } from "@/lib/couriers";
 import { TrackingTimeline } from "@/components/couriers/TrackingTimeline";
@@ -31,8 +31,26 @@ export function ShipmentDetailDrawer({
   const [cancelling, setCancelling] = useState(false);
   const [copiedVal, setCopiedVal] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [detailShipment, setDetailShipment] = useState<CourierShipment | null>(shipment);
+
+  useEffect(() => {
+    setDetailShipment(shipment);
+    if (!isOpen || !shipment?.id) return;
+    if (shipment.tracking_events && shipment.tracking_events.length > 0) return;
+    let active = true;
+    couriersApi
+      .getShipmentDetail(shipment.id)
+      .then((full) => {
+        if (active && full) setDetailShipment(full);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, shipment]);
 
   if (!isOpen || !shipment) return null;
+  const activeShipment = detailShipment || shipment;
 
   const getStatusBadge = (status: ShipmentStatus) => {
     switch (status) {
@@ -279,8 +297,8 @@ export function ShipmentDetailDrawer({
             </h3>
 
             <TrackingTimeline
-              status={shipment.status}
-              events={shipment.tracking_events || []}
+              status={activeShipment.status}
+              events={activeShipment.tracking_events || []}
               onSync={handleSync}
               syncing={syncing}
             />

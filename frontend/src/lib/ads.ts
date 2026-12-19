@@ -5,7 +5,13 @@ import {
   MetaCampaign,
   CampaignPerformanceItem,
   AdsKPIStats,
+  UpdateMetaEntityInput,
+  MetaEntityUpdateResponse,
+  MetaAdSetItem,
+  MetaAdItem,
 } from "@/types";
+
+export type AdsDateRange = "today" | "yesterday" | "last_7d" | "last_30d" | "all";
 
 export const adsApi = {
   async getAdAccounts(): Promise<MetaAdAccount[]> {
@@ -22,9 +28,11 @@ export const adsApi = {
     });
   },
 
-  async syncDailyInsights(): Promise<{ status: string; synced_records: number; message: string }> {
+  async syncDailyInsights(
+    datePreset: string = "last_30d"
+  ): Promise<{ status: string; synced_records: number; message: string }> {
     return apiClient<{ status: string; synced_records: number; message: string }>(
-      "/ads/sync/daily-insights",
+      `/ads/sync/daily-insights?date_preset=${encodeURIComponent(datePreset)}`,
       {
         method: "POST",
         requiresTenant: true,
@@ -38,16 +46,72 @@ export const adsApi = {
     });
   },
 
-  async getCampaignPerformance(): Promise<CampaignPerformanceItem[]> {
-    return apiClient<CampaignPerformanceItem[]>("/ads/performance", {
+  async getCampaignPerformance(
+    dateRange: AdsDateRange = "last_30d"
+  ): Promise<CampaignPerformanceItem[]> {
+    return apiClient<CampaignPerformanceItem[]>(
+      `/ads/performance?date_range=${encodeURIComponent(dateRange)}`,
+      { requiresTenant: true }
+    );
+  },
+
+  async getAdsKPIs(dateRange: AdsDateRange = "last_30d"): Promise<AdsKPIStats> {
+    return apiClient<AdsKPIStats>(
+      `/ads/stats/kpis?date_range=${encodeURIComponent(dateRange)}`,
+      { requiresTenant: true }
+    );
+  },
+
+  async updateCampaign(
+    campaignId: string,
+    input: UpdateMetaEntityInput
+  ): Promise<MetaEntityUpdateResponse> {
+    return apiClient<MetaEntityUpdateResponse>(`/ads/campaigns/${campaignId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
       requiresTenant: true,
     });
   },
 
-  async getAdsKPIs(): Promise<AdsKPIStats> {
-    return apiClient<AdsKPIStats>("/ads/stats/kpis", {
+  async getCampaignAdSets(
+    campaignId: string,
+    dateRange: AdsDateRange = "last_30d"
+  ): Promise<MetaAdSetItem[]> {
+    return apiClient<MetaAdSetItem[]>(
+      `/ads/campaigns/${campaignId}/adsets?date_range=${encodeURIComponent(dateRange)}`,
+      { requiresTenant: true }
+    );
+  },
+
+  async updateAdSet(
+    adsetId: string,
+    input: UpdateMetaEntityInput
+  ): Promise<MetaEntityUpdateResponse> {
+    return apiClient<MetaEntityUpdateResponse>(`/ads/adsets/${adsetId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+      requiresTenant: true,
+    });
+  },
+
+  async getAdSetAds(
+    adsetId: string,
+    dateRange: AdsDateRange = "last_30d"
+  ): Promise<MetaAdItem[]> {
+    return apiClient<MetaAdItem[]>(
+      `/ads/adsets/${adsetId}/ads?date_range=${encodeURIComponent(dateRange)}`,
+      { requiresTenant: true }
+    );
+  },
+
+  async updateAd(
+    adId: string,
+    input: UpdateMetaEntityInput
+  ): Promise<MetaEntityUpdateResponse> {
+    return apiClient<MetaEntityUpdateResponse>(`/ads/ads/${adId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
       requiresTenant: true,
     });
   },
 };
-

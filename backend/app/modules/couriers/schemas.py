@@ -448,3 +448,11 @@ class CourierImportResponse(BaseModel):
     updated_count: int
     failed_count: int
     results: List[CourierImportItemResult]
+
+
+class PaginatedCourierShipmentsResponse(BaseModel):
+    items: List[CourierShipmentResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int

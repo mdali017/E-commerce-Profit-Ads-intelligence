@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { ConnectAdAccountInput, MetaAdAccount } from "@/types";
 import { adsApi } from "@/lib/ads";
-import { X, Key, Shield, RefreshCw, CheckCircle2, AlertCircle, Zap, ExternalLink } from "lucide-react";
+import { X, Key, RefreshCw, CheckCircle2, AlertCircle, Zap, ExternalLink, Info, ChevronDown, ChevronUp } from "lucide-react";
 import Link from "next/link";
 
 interface ConnectMetaModalProps {
@@ -26,6 +26,8 @@ export function ConnectMetaModal({
   const [existingAccounts, setExistingAccounts] = useState<MetaAdAccount[]>([]);
   const [syncingInsights, setSyncingInsights] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [showAccountIdHelp, setShowAccountIdHelp] = useState(false);
+  const [showTokenHelp, setShowTokenHelp] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -59,15 +61,26 @@ export function ConnectMetaModal({
 
   if (!isOpen) return null;
 
+  const normalizeAccountId = (raw: string): string => {
+    const trimmed = raw.trim();
+    const match = trimmed.match(/act[=_](\d+)/i);
+    if (match) return `act_${match[1]}`;
+    if (/^\d+$/.test(trimmed)) return `act_${trimmed}`;
+    return trimmed;
+  };
+
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     setConnecting(true);
     setError(null);
 
+    const normalizedId = normalizeAccountId(accountId);
+    setAccountId(normalizedId);
+
     try {
       const payload: ConnectAdAccountInput = {
-        account_id: accountId.trim(),
-        name: name.trim() || `Meta Ad Account (${accountId.trim()})`,
+        account_id: normalizedId,
+        name: name.trim() || `Meta Ad Account (${normalizedId})`,
         access_token: accessToken.trim(),
         currency,
         timezone_name: "Asia/Dhaka",
@@ -108,7 +121,7 @@ export function ConnectMetaModal({
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80">
           <div className="flex items-center gap-3">
@@ -132,6 +145,8 @@ export function ConnectMetaModal({
           </button>
         </div>
 
+        {/* Scrollable Content Wrapper */}
+        <div className="overflow-y-auto flex-1">
         {/* Existing Connected Account Card */}
         {existingAccounts.length > 0 && (
           <div className="mx-6 mt-4 p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
@@ -218,9 +233,60 @@ export function ConnectMetaModal({
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Meta Ad Account ID *
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <span>Meta Ad Account ID *</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAccountIdHelp((prev) => !prev)}
+                  title="Ad Account ID কোথায় পাবেন?"
+                  aria-label="Ad Account ID কোথায় পাবেন?"
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
+                    showAccountIdHelp
+                      ? "bg-blue-600 text-white"
+                      : "bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-400 dark:hover:bg-blue-900/60"
+                  }`}
+                >
+                  <Info className="w-3 h-3" />
+                  <span>কীভাবে পাবেন?</span>
+                </button>
+              </label>
+            </div>
+            {showAccountIdHelp && (
+              <div className="mb-2 p-3 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 text-[11px] text-slate-700 dark:text-slate-300 space-y-1.5">
+                <div className="font-bold text-blue-800 dark:text-blue-300">
+                  Meta Ad Account ID খুঁজে পাওয়ার ধাপ:
+                </div>
+                <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
+                  <li>
+                    আপনার{" "}
+                    <a
+                      href="https://adsmanager.facebook.com/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 dark:text-blue-400 underline font-semibold inline-flex items-center gap-0.5"
+                    >
+                      Meta Ads Manager <ExternalLink className="w-2.5 h-2.5" />
+                    </a>{" "}
+                    ওপেন করুন।
+                  </li>
+                  <li>
+                    ব্রাউজারের URL বারে দেখুন:{" "}
+                    <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono text-[10px]">
+                      ?act=1029384756
+                    </code>{" "}
+                    — এই নম্বরটিই আপনার Ad Account ID।
+                  </li>
+                  <li>
+                    অথবা উপরে থাকা অ্যাকাউন্ট ড্রপডাউনে নামের পাশে থাকা নম্বরটি কপি করে{" "}
+                    <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono text-[10px]">
+                      act_1029384756
+                    </code>{" "}
+                    বা শুধু নম্বরটি এখানে বসান।
+                  </li>
+                </ol>
+              </div>
+            )}
             <input
               type="text"
               required
@@ -248,9 +314,104 @@ export function ConnectMetaModal({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Meta Access Token (System User / Graph API) *
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <span>Meta Access Token (System User / Graph API) *</span>
+                <button
+                  type="button"
+                  onClick={() => setShowTokenHelp((prev) => !prev)}
+                  title="Meta Access Token কীভাবে পাবেন?"
+                  aria-label="Meta Access Token কীভাবে পাবেন?"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
+                    showTokenHelp
+                      ? "bg-indigo-600 text-white"
+                      : "bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-400 dark:hover:bg-indigo-900/60"
+                  }`}
+                >
+                  <Info className="w-3 h-3" />
+                  <span>টোকেন গাইড</span>
+                  {showTokenHelp ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+              </label>
+            </div>
+            {showTokenHelp && (
+              <div className="mb-2.5 p-3.5 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-[11px] text-slate-700 dark:text-slate-300 space-y-3">
+                <div>
+                  <div className="font-bold text-indigo-800 dark:text-indigo-300 flex items-center justify-between">
+                    <span>পদ্ধতি ১: Permanent System User Token (Recommended)</span>
+                    <a
+                      href="https://business.facebook.com/settings/system-users"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] text-indigo-600 dark:text-indigo-400 underline inline-flex items-center gap-0.5"
+                    >
+                      Business Settings <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
+                  <ol className="list-decimal pl-4 mt-1.5 space-y-1 leading-relaxed">
+                    <li>
+                      <strong>Meta Business Suite → Settings → Users → System Users</strong>-এ যান এবং{" "}
+                      <strong>Add</strong> দিয়ে একটি System User তৈরি করুন।
+                    </li>
+                    <li>
+                      <strong>Assign Assets</strong> ক্লিক করে আপনার <strong>Ad Account</strong> সিলেক্ট করুন ও{" "}
+                      <em>View performance / Manage campaigns</em> অনুমতি দিন।
+                    </li>
+                    <li>
+                      <strong>Generate New Token</strong>-এ ক্লিক করে আপনার Meta App সিলেক্ট করুন।
+                    </li>
+                    <li>
+                      Token Expiration-এ <strong>Never</strong> দিন, Permissions-এ{" "}
+                      <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono text-[10px]">
+                        ads_read
+                      </code>{" "}
+                      ও{" "}
+                      <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono text-[10px]">
+                        ads_management
+                      </code>{" "}
+                      (On/Off ও বাজেট কন্ট্রোলের জন্য) সিলেক্ট করে টোকেন জেনারেট ও কপি করে নিচে পেস্ট করুন।
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-800/50">
+                  <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
+                    <span>পদ্ধতি ২: দ্রুত টেস্টের জন্য (Graph API Explorer)</span>
+                    <a
+                      href="https://developers.facebook.com/tools/explorer/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[10px] text-indigo-600 dark:text-indigo-400 underline inline-flex items-center gap-0.5"
+                    >
+                      Open Explorer <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  </div>
+                  <ol className="list-decimal pl-4 mt-1 space-y-1 leading-relaxed">
+                    <li>
+                      উপরের লিংকে গিয়ে ডানপাশে আপনার Meta App সিলেক্ট করুন।
+                    </li>
+                    <li>
+                      <strong>Permissions</strong> বক্সে{" "}
+                      <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono text-[10px]">
+                        ads_read
+                      </code>{" "}
+                      ও{" "}
+                      <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900 font-mono text-[10px]">
+                        ads_management
+                      </code>{" "}
+                      অ্যাড করে <strong>Generate Access Token</strong> ক্লিক করুন।
+                    </li>
+                    <li>
+                      পাওয়া টোকেনটি কপি করে এখানে পেস্ট করুন *(দ্রষ্টব্য: এটি অস্থায়ী টোকেন; অটো-সিঙ্কের জন্য পদ্ধতি ১ সেরা)*।
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            )}
             <textarea
               required
               rows={3}
@@ -307,6 +468,7 @@ export function ConnectMetaModal({
             </button>
           </div>
         </form>
+        </div>
       </div>
     </div>
   );

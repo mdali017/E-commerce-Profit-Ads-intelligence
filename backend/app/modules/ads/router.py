@@ -16,6 +16,10 @@ from app.modules.ads.schemas import (
     MetaCampaignResponse,
     CampaignPerformanceItem,
     AdsKPIStats,
+    UpdateMetaEntityRequest,
+    MetaEntityUpdateResponse,
+    MetaAdSetItem,
+    MetaAdItem,
 )
 from app.modules.ads.service import AdsService
 
@@ -61,18 +65,22 @@ async def list_ad_accounts(
     summary="Trigger Meta Insights Synchronization",
 )
 async def sync_daily_insights(
+    date_preset: str = Query("last_30d"),
     context: TenantContext = Depends(
         require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
     ),
     _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
     db: AsyncSession = Depends(get_db),
 ):
-    """Fetches latest spend, impressions, clicks, and Pixel conversion metrics from Meta."""
-    synced = await AdsService.sync_daily_insights(db, context.tenant_id)
+    """Fetches latest campaigns and spend, impressions, clicks, and Pixel conversion metrics from Meta."""
+    acc = await AdsService.get_primary_account(db, context.tenant_id)
+    if acc:
+        await AdsService.sync_campaigns(db, context.tenant_id, acc)
+    synced = await AdsService.sync_daily_insights(db, context.tenant_id, acc, date_preset=date_preset)
     return {
         "status": "success",
         "synced_records": len(synced),
-        "message": f"Successfully synced {len(synced)} campaign insights records.",
+        "message": f"Successfully synced campaigns & {len(synced)} daily insight records.",
     }
 
 
@@ -89,12 +97,93 @@ async def list_campaigns(
     return await AdsService.get_campaigns(db, context.tenant_id)
 
 
+@router.patch(
+    "/campaigns/{campaign_id}",
+    response_model=MetaEntityUpdateResponse,
+    summary="Update Campaign Status (On/Off) or Budget on Meta",
+)
+async def update_campaign(
+    campaign_id: str,
+    req: UpdateMetaEntityRequest,
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
+    ),
+    _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Toggles a Meta campaign ACTIVE/PAUSED or updates its daily/lifetime budget."""
+    return await AdsService.update_campaign_settings(db, context.tenant_id, campaign_id, req)
+
+
+@router.get(
+    "/campaigns/{campaign_id}/adsets",
+    response_model=List[MetaAdSetItem],
+    summary="List Ad Sets & Live Spend for Campaign",
+)
+async def list_campaign_adsets(
+    campaign_id: str,
+    date_range: str = Query("last_30d"),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdsService.list_adsets_for_campaign(db, context.tenant_id, campaign_id, date_range=date_range)
+
+
+@router.patch(
+    "/adsets/{adset_id}",
+    response_model=MetaEntityUpdateResponse,
+    summary="Update Ad Set Status (On/Off) or Budget on Meta",
+)
+async def update_adset(
+    adset_id: str,
+    req: UpdateMetaEntityRequest,
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
+    ),
+    _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdsService.update_adset_or_ad(db, context.tenant_id, "adset", adset_id, req)
+
+
+@router.get(
+    "/adsets/{adset_id}/ads",
+    response_model=List[MetaAdItem],
+    summary="List Ads & Creatives for Ad Set",
+)
+async def list_adset_ads(
+    adset_id: str,
+    date_range: str = Query("last_30d"),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdsService.list_ads_for_adset(db, context.tenant_id, adset_id, date_range=date_range)
+
+
+@router.patch(
+    "/ads/{ad_id}",
+    response_model=MetaEntityUpdateResponse,
+    summary="Update Ad Status (On/Off) on Meta",
+)
+async def update_ad(
+    ad_id: str,
+    req: UpdateMetaEntityRequest,
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER])
+    ),
+    _feature: TenantContext = Depends(require_feature("meta_ads_enabled", "Meta Ads Integration")),
+    db: AsyncSession = Depends(get_db),
+):
+    return await AdsService.update_adset_or_ad(db, context.tenant_id, "ad", ad_id, req)
+
+
 @router.get(
     "/performance",
     response_model=List[CampaignPerformanceItem],
     summary="Campaign Attribution & Ground-Truth ROAS Comparison",
 )
 async def get_campaign_performance(
+    date_range: str = Query("last_30d"),
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
@@ -104,7 +193,7 @@ async def get_campaign_performance(
     - Blended POAS (Profit On Ad Spend)
     - Inflation Gap percentage
     """
-    return await AdsService.get_campaign_performance(db, context.tenant_id)
+    return await AdsService.get_campaign_performance(db, context.tenant_id, date_range=date_range)
 
 
 @router.get(
@@ -113,6 +202,7 @@ async def get_campaign_performance(
     summary="Get Overall Ads Performance KPIs",
 )
 async def get_ads_kpis(
+    date_range: str = Query("last_30d"),
     context: TenantContext = Depends(get_tenant_context),
     db: AsyncSession = Depends(get_db),
 ):
@@ -120,4 +210,4 @@ async def get_ads_kpis(
     Executive summary of total ad spend, impressions, CPC, CTR,
     Meta Claimed Revenue/ROAS vs Ground-Truth Delivered Cash/ROAS and POAS.
     """
-    return await AdsService.get_ads_kpis(db, context.tenant_id)
+    return await AdsService.get_ads_kpis(db, context.tenant_id, date_range=date_range)

@@ -54,7 +54,7 @@ export default function DashboardLayout({
           });
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     // Check if active workspace is suspended (for non-impersonating users)
     if (!currentImp?.active) {
@@ -73,14 +73,14 @@ export default function DashboardLayout({
             setSuspendedNotice(null);
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     // Load active platform-wide announcements
     superadminApi
       .listActiveAnnouncements()
       .then((items) => setAnnouncements(items))
-      .catch(() => {});
+      .catch(() => { });
   }, [router]);
 
   const handleExitImpersonation = () => {
@@ -144,17 +144,16 @@ export default function DashboardLayout({
                 ann.severity === "critical" || ann.severity === "warning"
                   ? AlertTriangle
                   : ann.severity === "success"
-                  ? CheckCircle2
-                  : ann.severity === "info"
-                  ? Megaphone
-                  : Info;
+                    ? CheckCircle2
+                    : ann.severity === "info"
+                      ? Megaphone
+                      : Info;
 
               return (
                 <div
                   key={ann.id}
-                  className={`px-4 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${
-                    styleMap[ann.severity] || styleMap.info
-                  }`}
+                  className={`px-4 py-2.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${styleMap[ann.severity] || styleMap.info
+                    }`}
                 >
                   <div className="flex items-center gap-2.5">
                     <Icon className="w-4 h-4 shrink-0" />

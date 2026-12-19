@@ -1,7 +1,7 @@
 import logging
 from decimal import Decimal
-from datetime import datetime, date
-from typing import List, Dict, Any, Optional
+from datetime import datetime, date, timedelta
+from typing import List, Dict, Any, Optional, Tuple
 from sqlalchemy import select, func, and_, or_, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
@@ -11,6 +11,10 @@ from app.modules.ads.schemas import (
     ConnectAdAccountRequest,
     CampaignPerformanceItem,
     AdsKPIStats,
+    UpdateMetaEntityRequest,
+    MetaEntityUpdateResponse,
+    MetaAdSetItem,
+    MetaAdItem,
 )
 from app.modules.ads.connector import MetaMarketingConnector
 from app.modules.orders.models import Order, OrderAttribution, OrderStatus
@@ -26,21 +30,52 @@ class AdsService:
     """
 
     @classmethod
+    async def _invalidate_ads_caches(cls, tenant_id: str) -> None:
+        await delete_cache(f"ads:kpis:{tenant_id}")
+        await delete_cache(f"ads:perf:{tenant_id}")
+        await delete_cache_prefix(f"ads:perf:{tenant_id}:")
+        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
+
+    @staticmethod
+    def _resolve_date_bounds(date_range: Optional[str]) -> Tuple[Optional[date], Optional[date]]:
+        dr = (date_range or "last_30d").strip().lower()
+        today_bd = (datetime.utcnow() + timedelta(hours=6)).date()
+        if dr == "today":
+            return today_bd, today_bd
+        if dr == "yesterday":
+            y = today_bd - timedelta(days=1)
+            return y, y
+        if dr == "last_7d":
+            return today_bd - timedelta(days=6), today_bd
+        if dr == "last_30d":
+            return today_bd - timedelta(days=29), today_bd
+        return None, None
+
+    @classmethod
     async def connect_ad_account(
         cls,
         db: AsyncSession,
         tenant_id: str,
         request_in: ConnectAdAccountRequest,
     ) -> MetaAdAccount:
-        """Connects or updates a Meta Ad Account and triggers initial campaign sync."""
+        """Connects or updates a Meta Ad Account after validating credentials, then syncs campaigns & insights."""
+        normalized_act_id = MetaMarketingConnector.normalize_account_id(request_in.account_id)
+
+        # Validate credentials with Meta BEFORE saving/activating the account in DB
+        await MetaMarketingConnector.fetch_campaigns(normalized_act_id, request_in.access_token)
+
         stmt = select(MetaAdAccount).where(
             and_(
                 MetaAdAccount.tenant_id == tenant_id,
-                MetaAdAccount.account_id == request_in.account_id,
+                or_(
+                    MetaAdAccount.account_id == normalized_act_id,
+                    MetaAdAccount.account_id == request_in.account_id.strip(),
+                ),
             )
         )
         res = await db.execute(stmt)
-        existing = res.scalar_one_or_none()
+        existing = res.scalars().first()
 
         if request_in.is_primary:
             # Unset other primary accounts
@@ -51,6 +86,7 @@ class AdsService:
                 acc.is_primary = False
 
         if existing:
+            existing.account_id = normalized_act_id
             existing.name = request_in.name
             existing.currency = request_in.currency
             existing.timezone_name = request_in.timezone_name
@@ -61,7 +97,7 @@ class AdsService:
         else:
             new_acc = MetaAdAccount(
                 tenant_id=tenant_id,
-                account_id=request_in.account_id,
+                account_id=normalized_act_id,
                 name=request_in.name,
                 currency=request_in.currency,
                 timezone_name=request_in.timezone_name,
@@ -75,7 +111,7 @@ class AdsService:
         await db.commit()
         await db.refresh(target_acc)
 
-        # Trigger immediate campaign discovery (validates real Meta token before committing!)
+        # Trigger immediate campaign discovery & insights sync
         await cls.sync_campaigns(db, tenant_id, target_acc)
         # Purge any stale demo insight rows if this is a real Meta token
         if not (target_acc.access_token or "").startswith(("mock_", "test_")):
@@ -93,9 +129,7 @@ class AdsService:
         await cls.sync_daily_insights(db, tenant_id, target_acc)
 
         # Evict cached overview, ads KPI, and P&L snapshots immediately
-        await delete_cache(f"ads:kpis:{tenant_id}")
-        await delete_cache_prefix(f"overview:{tenant_id}:")
-        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
+        await cls._invalidate_ads_caches(tenant_id)
 
         await db.refresh(target_acc)
         return target_acc
@@ -159,6 +193,7 @@ class AdsService:
                 existing.objective = c_data.get("objective")
                 existing.status = c_data.get("status", "ACTIVE")
                 existing.daily_budget = c_data.get("daily_budget")
+                existing.lifetime_budget = c_data.get("lifetime_budget")
                 synced.append(existing)
             else:
                 new_c = MetaCampaign(
@@ -169,20 +204,23 @@ class AdsService:
                     objective=c_data.get("objective"),
                     status=c_data.get("status", "ACTIVE"),
                     daily_budget=c_data.get("daily_budget"),
+                    lifetime_budget=c_data.get("lifetime_budget"),
                 )
                 db.add(new_c)
                 synced.append(new_c)
 
         account.last_synced_at = datetime.utcnow()
         await db.commit()
-        await delete_cache(f"ads:kpis:{tenant_id}")
-        await delete_cache_prefix(f"overview:{tenant_id}:")
-        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
+        await cls._invalidate_ads_caches(tenant_id)
         return synced
 
     @classmethod
     async def sync_daily_insights(
-        cls, db: AsyncSession, tenant_id: str, account: Optional[MetaAdAccount] = None
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        account: Optional[MetaAdAccount] = None,
+        date_preset: str = "last_30d",
     ) -> List[MetaDailyInsight]:
         """Fetches daily insights breakdown and stores in database."""
         if not account:
@@ -190,17 +228,16 @@ class AdsService:
         if not account:
             return []
 
+        preset = date_preset if date_preset in ("today", "yesterday", "last_7d", "last_30d", "maximum") else "last_30d"
         insights_data = await MetaMarketingConnector.fetch_insights(
-            account.account_id, account.access_token
+            account.account_id, account.access_token, date_preset=preset
         )
 
         # Batch lookup existing insights for this tenant and ad account in 1 query
         if not insights_data:
             account.last_synced_at = datetime.utcnow()
             await db.commit()
-            await delete_cache(f"ads:kpis:{tenant_id}")
-            await delete_cache_prefix(f"overview:{tenant_id}:")
-            await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
+            await cls._invalidate_ads_caches(tenant_id)
             return []
 
         camp_ids = list({row["campaign_id"] for row in insights_data})
@@ -257,9 +294,7 @@ class AdsService:
 
         account.last_synced_at = datetime.utcnow()
         await db.commit()
-        await delete_cache(f"ads:kpis:{tenant_id}")
-        await delete_cache_prefix(f"overview:{tenant_id}:")
-        await delete_cache_prefix(f"pnl:summary:{tenant_id}:")
+        await cls._invalidate_ads_caches(tenant_id)
         return synced
 
     @classmethod
@@ -272,13 +307,14 @@ class AdsService:
 
     @classmethod
     async def get_campaign_performance(
-        cls, db: AsyncSession, tenant_id: str
+        cls, db: AsyncSession, tenant_id: str, date_range: str = "last_30d"
     ) -> List[CampaignPerformanceItem]:
         """
         Calculates ground-truth attribution and True Delivered ROAS vs Meta Claimed ROAS.
         Cross-matches orders with campaigns via utm_campaign, campaign_id, or fbclid.
         """
-        cache_key = f"ads:perf:{tenant_id}"
+        dr = (date_range or "last_30d").strip().lower()
+        cache_key = f"ads:perf:{tenant_id}:{dr}"
         cached = await get_cache(cache_key)
         if cached:
             try:
@@ -293,7 +329,15 @@ class AdsService:
         if not campaigns:
             return []
 
+        start_date, end_date = cls._resolve_date_bounds(dr)
+
         # 2. Fetch aggregated insights grouped by campaign_id via SQL
+        ins_conditions = [MetaDailyInsight.tenant_id == tenant_id]
+        if start_date:
+            ins_conditions.append(MetaDailyInsight.report_date >= start_date)
+        if end_date:
+            ins_conditions.append(MetaDailyInsight.report_date <= end_date)
+
         ins_stmt = (
             select(
                 MetaDailyInsight.campaign_id,
@@ -304,7 +348,7 @@ class AdsService:
                 func.coalesce(func.sum(MetaDailyInsight.meta_reported_purchases), 0).label("meta_purchases"),
                 func.coalesce(func.sum(MetaDailyInsight.meta_reported_conversion_value), Decimal("0.00")).label("meta_conv_val"),
             )
-            .where(MetaDailyInsight.tenant_id == tenant_id)
+            .where(and_(*ins_conditions))
             .group_by(MetaDailyInsight.campaign_id)
         )
         ins_res = await db.execute(ins_stmt)
@@ -321,6 +365,14 @@ class AdsService:
         }
 
         # 3. Fetch grouped order attributions from SQL (eliminates loading full Order ORM objects)
+        attr_conditions = [Order.tenant_id == tenant_id]
+        if start_date:
+            start_utc = datetime.combine(start_date, datetime.min.time()) - timedelta(hours=6)
+            attr_conditions.append(Order.order_date >= start_utc)
+        if end_date:
+            end_utc = datetime.combine(end_date, datetime.max.time()) - timedelta(hours=6)
+            attr_conditions.append(Order.order_date <= end_utc)
+
         attr_stmt = (
             select(
                 OrderAttribution.campaign_id,
@@ -331,7 +383,7 @@ class AdsService:
                 func.coalesce(func.sum(Order.gross_profit), Decimal("0.00")).label("gross_profit"),
             )
             .join(Order, OrderAttribution.order_id == Order.id)
-            .where(Order.tenant_id == tenant_id)
+            .where(and_(*attr_conditions))
             .group_by(
                 OrderAttribution.campaign_id,
                 func.lower(OrderAttribution.utm_campaign),
@@ -409,6 +461,9 @@ class AdsService:
                     campaign_id=cid,
                     campaign_name=camp.name,
                     status=camp.status,
+                    objective=camp.objective,
+                    daily_budget=camp.daily_budget,
+                    lifetime_budget=camp.lifetime_budget,
                     spend=spend,
                     impressions=impressions,
                     clicks=clicks,
@@ -432,9 +487,11 @@ class AdsService:
         return perf_list
 
     @classmethod
-    async def get_ads_kpis(cls, db: AsyncSession, tenant_id: str) -> AdsKPIStats:
+    async def get_ads_kpis(
+        cls, db: AsyncSession, tenant_id: str, date_range: str = "last_30d"
+    ) -> AdsKPIStats:
         """Overall workspace Ads Performance KPIs comparing Meta claims with actual bank collections."""
-        perf_list = await cls.get_campaign_performance(db, tenant_id)
+        perf_list = await cls.get_campaign_performance(db, tenant_id, date_range=date_range)
 
         total_spend = sum(item.spend for item in perf_list)
         total_impressions = sum(item.impressions for item in perf_list)
@@ -471,5 +528,138 @@ class AdsService:
             delivered_orders=del_orders,
             returned_orders=ret_orders,
             delivery_rate_percent=delivery_rate,
+        )
+
+    @classmethod
+    async def update_campaign_settings(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        campaign_id: str,
+        req: UpdateMetaEntityRequest,
+    ) -> MetaEntityUpdateResponse:
+        camp = (
+            await db.execute(
+                select(MetaCampaign).where(
+                    and_(
+                        MetaCampaign.tenant_id == tenant_id,
+                        MetaCampaign.campaign_id == campaign_id,
+                    )
+                )
+            )
+        ).scalars().first()
+        if not camp:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found in workspace.")
+
+        account = (
+            await db.execute(select(MetaAdAccount).where(MetaAdAccount.id == camp.ad_account_id))
+        ).scalars().first()
+        if not account or not account.is_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Connected Meta Ad Account not active.")
+
+        res = await MetaMarketingConnector.update_entity(
+            entity_id=campaign_id,
+            access_token=account.access_token,
+            status_val=req.status,
+            daily_budget=req.daily_budget,
+            lifetime_budget=req.lifetime_budget,
+        )
+
+        if req.status:
+            camp.status = req.status
+        if req.daily_budget is not None:
+            camp.daily_budget = req.daily_budget
+        if req.lifetime_budget is not None:
+            camp.lifetime_budget = req.lifetime_budget
+
+        await db.commit()
+        await cls._invalidate_ads_caches(tenant_id)
+
+        return MetaEntityUpdateResponse(
+            entity_id=campaign_id,
+            entity_type="campaign",
+            status=camp.status,
+            daily_budget=camp.daily_budget,
+            lifetime_budget=camp.lifetime_budget,
+            mode=res.get("mode", "live"),
+            message=f"Campaign '{camp.name}' updated on Meta ({res.get('mode', 'live')}).",
+        )
+
+    @classmethod
+    async def list_adsets_for_campaign(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        campaign_id: str,
+        date_range: str = "last_30d",
+    ) -> List[MetaAdSetItem]:
+        camp = (
+            await db.execute(
+                select(MetaCampaign).where(
+                    and_(
+                        MetaCampaign.tenant_id == tenant_id,
+                        MetaCampaign.campaign_id == campaign_id,
+                    )
+                )
+            )
+        ).scalars().first()
+        if not camp:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found.")
+
+        account = (
+            await db.execute(select(MetaAdAccount).where(MetaAdAccount.id == camp.ad_account_id))
+        ).scalars().first()
+        if not account:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ad Account not found.")
+
+        preset = "maximum" if date_range == "all" else date_range
+        rows = await MetaMarketingConnector.fetch_adsets(campaign_id, account.access_token, date_preset=preset)
+        return [MetaAdSetItem(**r) for r in rows]
+
+    @classmethod
+    async def list_ads_for_adset(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        adset_id: str,
+        date_range: str = "last_30d",
+    ) -> List[MetaAdItem]:
+        account = await cls.get_primary_account(db, tenant_id)
+        if not account:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active Meta Ad Account connected.")
+
+        preset = "maximum" if date_range == "all" else date_range
+        rows = await MetaMarketingConnector.fetch_ads(adset_id, account.access_token, date_preset=preset)
+        return [MetaAdItem(**r) for r in rows]
+
+    @classmethod
+    async def update_adset_or_ad(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        entity_type: str,
+        entity_id: str,
+        req: UpdateMetaEntityRequest,
+    ) -> MetaEntityUpdateResponse:
+        account = await cls.get_primary_account(db, tenant_id)
+        if not account:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active Meta Ad Account connected.")
+
+        res = await MetaMarketingConnector.update_entity(
+            entity_id=entity_id,
+            access_token=account.access_token,
+            status_val=req.status,
+            daily_budget=req.daily_budget,
+            lifetime_budget=req.lifetime_budget,
+        )
+        await cls._invalidate_ads_caches(tenant_id)
+        return MetaEntityUpdateResponse(
+            entity_id=entity_id,
+            entity_type=entity_type,
+            status=res.get("status"),
+            daily_budget=res.get("daily_budget"),
+            lifetime_budget=res.get("lifetime_budget"),
+            mode=res.get("mode", "live"),
+            message=f"{entity_type.title()} updated on Meta ({res.get('mode', 'live')}).",
         )
 

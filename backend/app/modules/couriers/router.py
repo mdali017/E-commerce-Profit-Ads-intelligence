@@ -37,6 +37,7 @@ from app.modules.couriers.schemas import (
     CourierSyncResponse,
     CourierImportRequest,
     CourierImportResponse,
+    PaginatedCourierShipmentsResponse,
 )
 from app.modules.couriers.service import CourierService
 from app.modules.couriers.importer import parse_courier_export_file
@@ -195,6 +196,36 @@ async def list_shipments(
         search=search,
         skip=skip,
         limit=limit,
+    )
+
+
+@router.get(
+    "/shipments/paginated",
+    response_model=PaginatedCourierShipmentsResponse,
+    summary="List Courier Shipments (Paginated)",
+)
+async def list_shipments_paginated(
+    provider: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    is_settled: Optional[bool] = Query(None),
+    days: Optional[int] = Query(None, ge=1, le=365),
+    search: Optional[str] = Query(None, description="Search by consignment ID, tracking code, phone, or name"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=5, le=100),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Paginated courier shipments endpoint with total count for large parcel datasets."""
+    return await CourierService.list_shipments_paginated(
+        db,
+        context.tenant_id,
+        provider=provider,
+        status=status,
+        is_settled=is_settled,
+        days=days,
+        search=search,
+        page=page,
+        page_size=page_size,
     )
 
 

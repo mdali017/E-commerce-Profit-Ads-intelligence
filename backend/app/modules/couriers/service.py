@@ -5,8 +5,8 @@ import logging
 from decimal import Decimal
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any
-from sqlalchemy import select, func, and_, or_
-from sqlalchemy.orm import selectinload
+from sqlalchemy import select, func, and_, or_, case
+from sqlalchemy.orm import selectinload, noload
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
 
@@ -777,6 +777,58 @@ class CourierService:
     # Shipments Query, Sync, Cancel & Webhooks
     # ==========================================
     @classmethod
+    def _build_shipments_conditions(
+        cls,
+        tenant_id: str,
+        provider: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        is_settled: Optional[bool] = None,
+        days: Optional[int] = None,
+        search: Optional[str] = None,
+    ) -> List[Any]:
+        conditions: List[Any] = [CourierShipment.tenant_id == tenant_id]
+
+        if provider and provider != "all":
+            try:
+                conditions.append(CourierShipment.provider == CourierProvider(provider.strip().lower()))
+            except ValueError:
+                conditions.append(CourierShipment.provider == provider)
+
+        if status_filter and status_filter != "all":
+            norm_st = status_filter.strip().lower()
+            if norm_st == "delivered":
+                conditions.append(
+                    CourierShipment.status.in_([ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED])
+                )
+            elif norm_st == "booked":
+                conditions.append(
+                    CourierShipment.status.in_([ShipmentStatus.BOOKED, ShipmentStatus.PENDING])
+                )
+            else:
+                try:
+                    conditions.append(CourierShipment.status == ShipmentStatus(norm_st))
+                except ValueError:
+                    conditions.append(CourierShipment.status == status_filter)
+
+        if is_settled is not None:
+            conditions.append(CourierShipment.is_settled == is_settled)
+        if days and days > 0:
+            cutoff = datetime.utcnow() - timedelta(days=days)
+            conditions.append(CourierShipment.created_at >= cutoff)
+        if search and search.strip():
+            term = f"%{search.strip()}%"
+            conditions.append(
+                or_(
+                    CourierShipment.consignment_id.ilike(term),
+                    CourierShipment.tracking_code.ilike(term),
+                    CourierShipment.invoice_number.ilike(term),
+                    CourierShipment.recipient_phone.ilike(term),
+                    CourierShipment.recipient_name.ilike(term),
+                )
+            )
+        return conditions
+
+    @classmethod
     async def list_shipments(
         cls,
         db: AsyncSession,
@@ -789,37 +841,95 @@ class CourierService:
         skip: int = 0,
         limit: int = 50,
     ) -> List[CourierShipment]:
+        conditions = cls._build_shipments_conditions(
+            tenant_id=tenant_id,
+            provider=provider,
+            status_filter=status,
+            is_settled=is_settled,
+            days=days,
+            search=search,
+        )
         stmt = (
             select(CourierShipment)
-            .where(CourierShipment.tenant_id == tenant_id)
+            .where(and_(*conditions))
             .options(selectinload(CourierShipment.tracking_events))
             .order_by(CourierShipment.created_at.desc())
+            .offset(skip)
+            .limit(limit)
         )
-
-        if provider and provider != "all":
-            stmt = stmt.where(CourierShipment.provider == provider)
-        if status and status != "all":
-            stmt = stmt.where(CourierShipment.status == status)
-        if is_settled is not None:
-            stmt = stmt.where(CourierShipment.is_settled == is_settled)
-        if days and days > 0:
-            cutoff = datetime.utcnow() - timedelta(days=days)
-            stmt = stmt.where(CourierShipment.created_at >= cutoff)
-        if search:
-            term = f"%{search.strip()}%"
-            stmt = stmt.where(
-                or_(
-                    CourierShipment.consignment_id.ilike(term),
-                    CourierShipment.tracking_code.ilike(term),
-                    CourierShipment.invoice_number.ilike(term),
-                    CourierShipment.recipient_phone.ilike(term),
-                    CourierShipment.recipient_name.ilike(term),
-                )
-            )
-
-        stmt = stmt.offset(skip).limit(limit)
         res = await db.execute(stmt)
         return res.scalars().all()
+
+    @classmethod
+    async def list_shipments_paginated(
+        cls,
+        db: AsyncSession,
+        tenant_id: str,
+        provider: Optional[str] = None,
+        status: Optional[str] = None,
+        is_settled: Optional[bool] = None,
+        days: Optional[int] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> Dict[str, Any]:
+        conditions = cls._build_shipments_conditions(
+            tenant_id=tenant_id,
+            provider=provider,
+            status_filter=status,
+            is_settled=is_settled,
+            days=days,
+            search=search,
+        )
+        where_clause = and_(*conditions)
+        safe_page = max(page, 1)
+        skip = (safe_page - 1) * page_size
+
+        total_col = func.count(CourierShipment.id).over().label("total_count")
+        stmt = (
+            select(CourierShipment, total_col)
+            .where(where_clause)
+            .options(noload(CourierShipment.tracking_events))
+            .order_by(CourierShipment.created_at.desc(), CourierShipment.id.desc())
+            .offset(skip)
+            .limit(page_size)
+        )
+        rows = (await db.execute(stmt)).all()
+
+        if rows:
+            items = [row[0] for row in rows]
+            total = int(rows[0][1] or 0)
+            total_pages = max(1, (total + page_size - 1) // page_size)
+        elif safe_page > 1:
+            total = int(
+                (await db.execute(select(func.count(CourierShipment.id)).where(where_clause))).scalar() or 0
+            )
+            total_pages = max(1, (total + page_size - 1) // page_size)
+            safe_page = min(safe_page, total_pages)
+            if total > 0:
+                retry_stmt = (
+                    select(CourierShipment)
+                    .where(where_clause)
+                    .options(noload(CourierShipment.tracking_events))
+                    .order_by(CourierShipment.created_at.desc(), CourierShipment.id.desc())
+                    .offset((safe_page - 1) * page_size)
+                    .limit(page_size)
+                )
+                items = (await db.execute(retry_stmt)).scalars().all()
+            else:
+                items = []
+        else:
+            items = []
+            total = 0
+            total_pages = 1
+
+        return {
+            "items": items,
+            "total": total,
+            "page": safe_page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+        }
 
     @classmethod
     async def get_shipment_detail(
@@ -2017,7 +2127,7 @@ class CourierService:
     async def get_courier_kpis(
         cls, db: AsyncSession, tenant_id: str
     ) -> CourierKPIStats:
-        """Calculates executive courier delivery performance metrics."""
+        """Calculates executive courier delivery performance metrics via a single SQL aggregate."""
         cache_key = f"courier:kpis:{tenant_id}"
         cached = await get_cache(cache_key)
         if cached:
@@ -2026,36 +2136,112 @@ class CourierService:
             except Exception:
                 pass
 
-        stmt = select(CourierShipment).where(CourierShipment.tenant_id == tenant_id)
-        res = await db.execute(stmt)
-        shipments = res.scalars().all()
+        dialect = db.bind.dialect.name if db.bind is not None else "postgresql"
+        if dialect == "postgresql":
+            hours_expr = func.avg(
+                case(
+                    (
+                        and_(
+                            CourierShipment.delivery_date.is_not(None),
+                            CourierShipment.delivery_date >= CourierShipment.created_at,
+                        ),
+                        func.extract("epoch", CourierShipment.delivery_date - CourierShipment.created_at) / 3600.0,
+                    ),
+                    else_=None,
+                )
+            )
+        else:
+            hours_expr = func.avg(
+                case(
+                    (
+                        and_(
+                            CourierShipment.delivery_date.is_not(None),
+                            CourierShipment.delivery_date >= CourierShipment.created_at,
+                        ),
+                        (func.julianday(CourierShipment.delivery_date) - func.julianday(CourierShipment.created_at)) * 24.0,
+                    ),
+                    else_=None,
+                )
+            )
 
-        total = len(shipments)
-        booked = sum(1 for s in shipments if s.status in (ShipmentStatus.BOOKED, ShipmentStatus.PENDING))
-        transit = sum(1 for s in shipments if s.status == ShipmentStatus.IN_TRANSIT)
-        delivered = sum(1 for s in shipments if s.status in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED))
-        returned = sum(1 for s in shipments if s.status == ShipmentStatus.RETURNED)
-        cancelled = sum(1 for s in shipments if s.status == ShipmentStatus.CANCELLED)
+        agg_stmt = select(
+            func.count(CourierShipment.id).label("total"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (CourierShipment.status.in_([ShipmentStatus.BOOKED, ShipmentStatus.PENDING]), 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("booked"),
+            func.coalesce(
+                func.sum(case((CourierShipment.status == ShipmentStatus.IN_TRANSIT, 1), else_=0)),
+                0,
+            ).label("transit"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            CourierShipment.status.in_(
+                                [ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED]
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("delivered"),
+            func.coalesce(
+                func.sum(case((CourierShipment.status == ShipmentStatus.RETURNED, 1), else_=0)),
+                0,
+            ).label("returned"),
+            func.coalesce(
+                func.sum(case((CourierShipment.status == ShipmentStatus.CANCELLED, 1), else_=0)),
+                0,
+            ).label("cancelled"),
+            func.coalesce(func.sum(CourierShipment.cod_amount), Decimal("0.00")).label("total_cod"),
+            func.coalesce(func.sum(CourierShipment.collected_amount), Decimal("0.00")).label("total_collected"),
+            func.coalesce(func.sum(CourierShipment.delivery_fee), Decimal("0.00")).label("total_del_fees"),
+            func.coalesce(func.sum(CourierShipment.cod_fee), Decimal("0.00")).label("total_cod_fees"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                CourierShipment.is_settled == False,
+                                CourierShipment.collected_amount > Decimal("0.00"),
+                            ),
+                            CourierShipment.collected_amount,
+                        ),
+                        else_=Decimal("0.00"),
+                    )
+                ),
+                Decimal("0.00"),
+            ).label("unsettled"),
+            hours_expr.label("avg_hours"),
+        ).where(CourierShipment.tenant_id == tenant_id)
+
+        row = (await db.execute(agg_stmt)).one()
+
+        total = int(row.total or 0)
+        booked = int(row.booked or 0)
+        transit = int(row.transit or 0)
+        delivered = int(row.delivered or 0)
+        returned = int(row.returned or 0)
+        cancelled = int(row.cancelled or 0)
 
         delivery_rate = round((delivered / total * 100), 2) if total > 0 else 0.0
         return_rate = round((returned / total * 100), 2) if total > 0 else 0.0
 
-        total_cod = sum((s.cod_amount for s in shipments), Decimal("0.00"))
-        total_collected = sum((s.collected_amount for s in shipments), Decimal("0.00"))
-        total_del_fees = sum((s.delivery_fee for s in shipments), Decimal("0.00"))
-        total_cod_fees = sum((s.cod_fee for s in shipments), Decimal("0.00"))
+        total_cod = Decimal(str(row.total_cod or "0.00"))
+        total_collected = Decimal(str(row.total_collected or "0.00"))
+        total_del_fees = Decimal(str(row.total_del_fees or "0.00"))
+        total_cod_fees = Decimal(str(row.total_cod_fees or "0.00"))
         total_charges = total_del_fees + total_cod_fees
-        unsettled = sum(
-            (s.collected_amount for s in shipments if not s.is_settled and s.collected_amount > Decimal("0.00")),
-            Decimal("0.00"),
-        )
-
-        hours_list = [
-            (s.delivery_date - s.created_at).total_seconds() / 3600.0
-            for s in shipments
-            if s.delivery_date and s.created_at and s.delivery_date >= s.created_at
-        ]
-        avg_hours = round(sum(hours_list) / len(hours_list), 1) if hours_list else None
+        unsettled = Decimal(str(row.unsettled or "0.00"))
+        avg_hours = round(float(row.avg_hours), 1) if row.avg_hours is not None else None
 
         kpis = CourierKPIStats(
             total_shipments=total,

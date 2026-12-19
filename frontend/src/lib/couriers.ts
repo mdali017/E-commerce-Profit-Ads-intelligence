@@ -27,6 +27,7 @@ import {
   CourierImportRequestInput,
   CourierImportResponse,
   CourierProvider,
+  PaginatedCourierShipmentsResponse,
 } from "@/types";
 
 export interface CourierFilterParams {
@@ -37,6 +38,8 @@ export interface CourierFilterParams {
   search?: string;
   skip?: number;
   limit?: number;
+  page?: number;
+  page_size?: number;
 }
 
 export const couriersApi = {
@@ -54,6 +57,25 @@ export const couriersApi = {
     return apiClient<CourierShipment[]>(`/couriers/shipments${qs ? `?${qs}` : ""}`, {
       requiresTenant: true,
     });
+  },
+
+  async getShipmentsPaginated(
+    params: CourierFilterParams = {}
+  ): Promise<PaginatedCourierShipmentsResponse> {
+    const query = new URLSearchParams();
+    if (params.provider && params.provider !== "all") query.append("provider", params.provider);
+    if (params.status && params.status !== "all") query.append("status", params.status);
+    if (params.is_settled !== undefined) query.append("is_settled", String(params.is_settled));
+    if (params.days !== undefined) query.append("days", String(params.days));
+    if (params.search) query.append("search", params.search.trim());
+    if (params.page !== undefined) query.append("page", String(params.page));
+    if (params.page_size !== undefined) query.append("page_size", String(params.page_size));
+
+    const qs = query.toString();
+    return apiClient<PaginatedCourierShipmentsResponse>(
+      `/couriers/shipments/paginated${qs ? `?${qs}` : ""}`,
+      { requiresTenant: true }
+    );
   },
 
   async getShipmentDetail(shipmentId: string): Promise<CourierShipment> {
