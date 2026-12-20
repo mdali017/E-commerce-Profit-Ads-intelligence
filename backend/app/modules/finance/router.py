@@ -128,6 +128,7 @@ async def get_pnl_summary(
 async def get_pnl_timeseries(
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
+    date_basis: str = Query("delivery_date", pattern="^(delivery_date|order_date)$"),
     tenant_id: str = Depends(get_current_tenant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -135,20 +136,21 @@ async def get_pnl_timeseries(
     Returns day-by-day profitability data points for trend charts.
     Highlights profitable days (green) and loss days (red).
     """
-    return await FinanceService.get_pnl_timeseries(db, tenant_id, start_date, end_date)
+    return await FinanceService.get_pnl_timeseries(db, tenant_id, start_date, end_date, date_basis)
 
 
 @router.get("/pnl/breakeven", response_model=BreakEvenAnalysisResponse)
 async def get_breakeven_analysis(
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
+    date_basis: str = Query("delivery_date", pattern="^(delivery_date|order_date)$"),
     tenant_id: str = Depends(get_current_tenant),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Calculates Break-even ROAS benchmark and compares it to actual delivered ROAS.
     """
-    return await FinanceService.get_breakeven_analysis(db, tenant_id, start_date, end_date)
+    return await FinanceService.get_breakeven_analysis(db, tenant_id, start_date, end_date, date_basis)
 
 
 @router.get("/pnl/by-product", response_model=List[ProductPnLItem])

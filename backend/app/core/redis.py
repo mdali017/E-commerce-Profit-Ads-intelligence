@@ -139,3 +139,11 @@ async def delete_cache_prefix(prefix: str) -> bool:
             logger.warning(f"Redis prefix delete failed for {prefix}: {e}")
 
     return True
+
+
+async def invalidate_money_caches(tenant_id: str) -> None:
+    """Call after anything that can change profit, so no screen keeps showing an old figure."""
+    await delete_cache(f"orders:kpis:{tenant_id}")
+    await delete_cache(f"courier:kpis:{tenant_id}")
+    for prefix in (f"overview:{tenant_id}:", f"pnl:summary:{tenant_id}:", f"ads:perf:{tenant_id}:"):
+        await delete_cache_prefix(prefix)

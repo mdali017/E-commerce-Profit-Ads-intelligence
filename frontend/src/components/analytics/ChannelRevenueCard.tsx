@@ -62,7 +62,7 @@ export function ChannelRevenueCard({
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center space-x-1.5 font-medium text-slate-700 dark:text-slate-300 capitalize">
                   {getIcon(item.source)}
-                  <span>{item.source}</span>
+                  <span>{item.source.replace("_", " ")}</span>
                 </span>
                 <span className="font-semibold text-slate-900 dark:text-white">
                   {currency}{Number(item.total_revenue).toLocaleString()} ({item.percentage}%)
@@ -75,7 +75,8 @@ export function ChannelRevenueCard({
                 />
               </div>
               <span className="text-[10px] text-slate-400 block text-right">
-                {item.order_count} {item.order_count === 1 ? "order" : "orders"}
+                {item.order_count} delivered
+                {item.returned_count ? ` • ${item.returned_count} returned` : ""}
               </span>
             </div>
           ))

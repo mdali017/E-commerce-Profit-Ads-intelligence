@@ -17,6 +17,9 @@ export interface Workspace {
   currency: string;
   timezone: string;
   date_basis: string;
+  usd_rate?: number | null;
+  default_delivery_fee?: number | null;
+  default_return_fee?: number | null;
   status?: string;
   plan_tier?: string;
   limits?: Record<string, any> | null;
@@ -122,11 +125,23 @@ export interface ProductUpdateInput {
   is_active?: boolean;
 }
 
+export interface PaginatedProductsResponse {
+  items: Product[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  /** Every category of the workspace, not only those on this page */
+  categories: string[];
+}
+
 export interface CostCoverageStats {
   total_products: number;
   products_with_cost: number;
   products_missing_cost: number;
   cost_coverage_percentage: number;
+  /** Cost and packaging reach or exceed the selling price, so a sale earns nothing */
+  products_without_profit?: number;
   total_variants: number;
   variants_with_cost: number;
 }
@@ -317,9 +332,24 @@ export interface Order {
   gross_profit: number;
   external_order_id?: string | null;
   item_count?: number;
+  closed_at?: string | null;
+  is_partial_delivery?: boolean;
+  realized_amount?: number | null;
+  realized_cogs?: number | null;
+  possible_duplicate_of?: string | null;
   order_date: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface PossibleDuplicateOrder {
+  id: string;
+  order_number: string;
+  customer_name: string;
+  source: OrderSource;
+  status: OrderStatus;
+  total_amount: number;
+  order_date: string;
 }
 
 export interface OrderDetail extends Order {
@@ -367,6 +397,9 @@ export interface OrderUpdateInput {
   status_reason?: string | null;
   items?: OrderItemCreateInput[];
   sync_to_store?: boolean;
+  is_partial_delivery?: boolean;
+  realized_amount?: number | null;
+  realized_cogs?: number | null;
 }
 
 export interface OrderDeleteResult {
@@ -687,6 +720,14 @@ export interface CourierImportResponse {
   results: CourierImportItemResult[];
 }
 
+export interface PaginatedOrdersResponse {
+  items: Order[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
 export interface PaginatedCourierShipmentsResponse {
   items: CourierShipment[];
   total: number;
@@ -968,6 +1009,23 @@ export interface MetaAdItem {
   conversion_value: number;
 }
 
+export interface UnattributedOrders {
+  total_orders: number;
+  count: number;
+  delivered_count: number;
+  delivered_revenue: number;
+  orders: {
+    id: string;
+    order_number: string;
+    customer_name: string;
+    customer_phone: string;
+    source: string;
+    status: string;
+    amount: number;
+    order_date: string;
+  }[];
+}
+
 export interface AdsKPIStats {
   total_spend: number;
   total_impressions: number;
@@ -1023,6 +1081,22 @@ export interface PnLWaterfallItem {
   type: "addition" | "deduction" | "subtotal" | "metric";
 }
 
+export interface DataQualityIssue {
+  code: string;
+  count: number;
+  message: string;
+  action_url: string;
+  severity: "critical" | "warning" | "info";
+}
+
+export interface DataQuality {
+  is_complete: boolean;
+  issues: DataQualityIssue[];
+  in_transit_orders: number;
+  in_transit_value: number;
+  ads_last_synced_at?: string | null;
+}
+
 export interface PnLSummary {
   currency: string;
   date_basis: string;
@@ -1052,8 +1126,10 @@ export interface PnLSummary {
   contribution_margin_percent: number;
 
   operating_expenses: number;
+  total_expenses: number;
   net_profit: number;
   net_margin_percent: number;
+  data_quality?: DataQuality;
 
   breakeven_roas: number;
   actual_delivered_roas: number;
@@ -1088,7 +1164,7 @@ export interface BreakEvenAnalysis {
 }
 
 export interface ProductPnLItem {
-  product_id: string;
+  product_id?: string | null;
   product_name: string;
   sku?: string | null;
   units_sold: number;
@@ -1247,6 +1323,11 @@ export interface ExecutiveKPIs {
   delivered_revenue: number;
   net_profit: number;
   net_margin_percent: number;
+  total_expenses: number;
+  product_cost: number;
+  courier_cost: number;
+  packaging_cost: number;
+  gateway_fees: number;
 
   total_ad_spend: number;
   meta_claimed_roas: number;
@@ -1300,13 +1381,17 @@ export interface BleedingCampaignSummary {
 export interface SourceRevenueItem {
   source: string;
   order_count: number;
+  returned_count?: number;
   total_revenue: number;
   percentage: number;
 }
 
 export interface DailyProfitTrendPoint {
   date: string;
+  report_date: string;
+  is_profitable: boolean;
   revenue: number;
+  delivered_revenue: number;
   ad_spend: number;
   cogs: number;
   net_profit: number;
@@ -1334,6 +1419,7 @@ export interface ExecutiveOverviewResponse {
   revenue_by_source: SourceRevenueItem[];
   daily_trends: DailyProfitTrendPoint[];
   integrations?: IntegrationStatus;
+  data_quality?: DataQuality | null;
 }
 
 export interface AIBriefing {

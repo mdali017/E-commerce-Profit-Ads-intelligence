@@ -1,5 +1,5 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -20,6 +20,7 @@ from app.modules.ads.schemas import (
     MetaEntityUpdateResponse,
     MetaAdSetItem,
     MetaAdItem,
+    UnattributedOrdersResponse,
 )
 from app.modules.ads.service import AdsService
 
@@ -73,15 +74,32 @@ async def sync_daily_insights(
     db: AsyncSession = Depends(get_db),
 ):
     """Fetches latest campaigns and spend, impressions, clicks, and Pixel conversion metrics from Meta."""
-    acc = await AdsService.get_primary_account(db, context.tenant_id)
-    if acc:
-        await AdsService.sync_campaigns(db, context.tenant_id, acc)
-    synced = await AdsService.sync_daily_insights(db, context.tenant_id, acc, date_preset=date_preset)
+    synced, errors = await AdsService.sync_all_accounts(db, context.tenant_id, date_preset=date_preset)
+    if errors and not synced:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="; ".join(errors))
+    message = f"Successfully synced campaigns & {synced} daily insight records."
+    if errors:
+        message += f" Failed: {'; '.join(errors)}"
     return {
-        "status": "success",
-        "synced_records": len(synced),
-        "message": f"Successfully synced campaigns & {len(synced)} daily insight records.",
+        "status": "partial" if errors else "success",
+        "synced_records": synced,
+        "message": message,
     }
+
+
+@router.get(
+    "/unattributed-orders",
+    response_model=UnattributedOrdersResponse,
+    summary="Orders Without a Known Campaign",
+)
+async def get_unattributed_orders(
+    date_range: str = Query("last_30d"),
+    limit: int = Query(50, ge=1, le=200),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lists phone, inbox and organic orders that no campaign is credited for."""
+    return await AdsService.get_unattributed_orders(db, context.tenant_id, date_range, limit)
 
 
 @router.get(

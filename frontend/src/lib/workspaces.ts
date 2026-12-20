@@ -67,7 +67,16 @@ export const workspacesApi = {
 
   update: (
     tenantId: string,
-    payload: { name?: string; currency?: string; timezone?: string; date_basis?: string }
+    payload: {
+      name?: string;
+      currency?: string;
+      timezone?: string;
+      date_basis?: string;
+      usd_rate?: number | null;
+      default_delivery_fee?: number | null;
+      default_return_fee?: number | null;
+      apply_usd_rate_to_past?: boolean;
+    }
   ) =>
     apiClient<Workspace>(`/workspaces/${tenantId}`, {
       method: "PATCH",

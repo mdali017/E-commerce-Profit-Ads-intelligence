@@ -1,6 +1,6 @@
 import uuid
 from decimal import Decimal
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import List, Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +16,10 @@ from app.modules.orders.models import (
     OrderStatus,
     OrderSource,
     PaymentStatus,
+    AttributionConfidence,
 )
+from app.modules.ads.models import MetaCampaign
+from app.modules.orders import money
 from app.modules.orders.schemas import (
     OrderCreate,
     OrderUpdate,
@@ -25,7 +28,23 @@ from app.modules.orders.schemas import (
 )
 from app.modules.products.models import Product, ProductVariant
 from app.modules.workspaces.quotas import enforce_monthly_order_quota
-from app.core.redis import get_cache, set_cache, delete_cache, delete_cache_prefix
+from app.core.redis import get_cache, set_cache, invalidate_money_caches
+
+
+DUPLICATE_WINDOW = timedelta(hours=72)
+_OPEN_STATUSES = (
+    OrderStatus.PENDING.value,
+    OrderStatus.CONFIRMED.value,
+    OrderStatus.PROCESSING.value,
+    OrderStatus.ON_HOLD.value,
+    OrderStatus.IN_COURIER.value,
+)
+
+
+def _phone_key(phone: Optional[str]) -> str:
+    """Last 10 digits, so +880 17..., 017... and 17-... count as the same number."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    return digits[-10:] if len(digits) >= 10 else ""
 
 
 class OrderService:
@@ -141,8 +160,7 @@ class OrderService:
 
     @staticmethod
     async def _invalidate_order_caches(tenant_id: str) -> None:
-        await delete_cache(f"orders:kpis:{tenant_id}")
-        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await invalidate_money_caches(tenant_id)
 
     @staticmethod
     async def generate_order_number(db: AsyncSession, tenant_id: str) -> str:
@@ -576,19 +594,37 @@ class OrderService:
                 order.total_cogs + order.total_packaging_cost + order.total_handling_cost
             )
 
+        # 5. Money really received and goods really kept, when that differs from the bill
+        outcome = update_in.model_fields_set & {"is_partial_delivery", "realized_amount", "realized_cogs"}
+        if outcome:
+            if order.status != OrderStatus.DELIVERED.value:
+                if any(getattr(update_in, f) for f in outcome):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Partial delivery can only be recorded on a delivered order.",
+                    )
+            else:
+                for field in outcome:
+                    setattr(order, field, getattr(update_in, field))
+                if not order.is_partial_delivery:
+                    order.is_partial_delivery = False
+                    order.realized_cogs = None
+                    if "realized_amount" not in outcome:
+                        order.realized_amount = None
+
         await db.commit()
         await OrderService._invalidate_order_caches(tenant_id)
         await db.refresh(order, ["items", "status_history", "attribution"])
         order.item_count = len(order.items) if order.items else 0
 
-        # 5. Sync CRM profile
+        # 6. Sync CRM profile
         try:
             from app.modules.crm.service import CRMService
             await CRMService.sync_customer_from_order(db, tenant_id, order)
         except Exception:
             pass
 
-        # 6. Optional Two-Way Store Sync (ProfitPulse -> WooCommerce)
+        # 7. Optional Two-Way Store Sync (ProfitPulse -> WooCommerce)
         if update_in.sync_to_store:
             try:
                 from app.modules.orders.woocommerce import WooCommerceConnector
@@ -622,34 +658,58 @@ class OrderService:
         limit: int = 50,
     ) -> List[Order]:
         """Query orders with multi-criteria filtering, search, and sorting."""
-        stmt = (
-            select(Order)
-            .where(Order.tenant_id == tenant_id)
-            .options(
-                selectinload(Order.items),
-                selectinload(Order.attribution),
-            )
-            .order_by(desc(Order.order_date), desc(Order.created_at))
+        conditions = OrderService._list_conditions(
+            tenant_id, status_filter, source_filter, payment_status_filter, search, date_from, date_to
         )
+        return await OrderService._fetch_orders(db, tenant_id, conditions, skip, limit)
 
+    @staticmethod
+    async def list_orders_paginated(
+        db: AsyncSession,
+        tenant_id: str,
+        status_filter: Optional[str] = None,
+        source_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict:
+        """One page of orders, plus how many match in total."""
+        conditions = OrderService._list_conditions(tenant_id, status_filter, source_filter, search=search)
+        total = (await db.execute(select(func.count(Order.id)).where(*conditions))).scalar() or 0
+        total_pages = max(1, -(-total // page_size))
+        page = min(page, total_pages)  # The last page may have emptied since it was opened
+        return {
+            "items": await OrderService._fetch_orders(db, tenant_id, conditions, (page - 1) * page_size, page_size),
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+        }
+
+    @staticmethod
+    def _list_conditions(
+        tenant_id: str,
+        status_filter: Optional[str] = None,
+        source_filter: Optional[str] = None,
+        payment_status_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+    ) -> list:
+        conditions = [Order.tenant_id == tenant_id]
         if status_filter:
-            stmt = stmt.where(Order.status == status_filter)
-
+            conditions.append(Order.status == status_filter)
         if source_filter:
-            stmt = stmt.where(Order.source == source_filter)
-
+            conditions.append(Order.source == source_filter)
         if payment_status_filter:
-            stmt = stmt.where(Order.payment_status == payment_status_filter)
-
+            conditions.append(Order.payment_status == payment_status_filter)
         if date_from:
-            stmt = stmt.where(Order.order_date >= date_from)
-
+            conditions.append(Order.order_date >= date_from)
         if date_to:
-            stmt = stmt.where(Order.order_date <= date_to)
-
+            conditions.append(Order.order_date <= date_to)
         if search:
             search_clean = f"%{search.strip()}%"
-            stmt = stmt.where(
+            conditions.append(
                 or_(
                     Order.order_number.ilike(search_clean),
                     Order.customer_name.ilike(search_clean),
@@ -657,15 +717,128 @@ class OrderService:
                     Order.external_order_id.ilike(search_clean),
                 )
             )
+        return conditions
 
-        stmt = stmt.offset(skip).limit(limit)
+    @staticmethod
+    async def _fetch_orders(
+        db: AsyncSession, tenant_id: str, conditions: list, skip: int, limit: int
+    ) -> List[Order]:
+        stmt = (
+            select(Order)
+            .where(*conditions)
+            .options(
+                selectinload(Order.items),
+                selectinload(Order.attribution),
+            )
+            # The id settles ties, so no order shows up on two pages
+            .order_by(desc(Order.order_date), desc(Order.created_at), desc(Order.id))
+            .offset(skip)
+            .limit(limit)
+        )
         res = await db.execute(stmt)
         orders = list(res.scalars().all())
 
         for o in orders:
             o.item_count = len(o.items) if o.items else 0
+        await OrderService._flag_duplicates(db, tenant_id, orders)
 
         return orders
+
+    @staticmethod
+    async def _orders_with_phones(
+        db: AsyncSession, tenant_id: str, phone_keys: set, start: datetime, end: datetime
+    ) -> list:
+        """Live orders of these customers in a time window (light rows, not full objects)."""
+        if not phone_keys:
+            return []
+        rows = await db.execute(
+            select(
+                Order.id,
+                Order.order_number,
+                Order.customer_name,
+                Order.customer_phone,
+                Order.source,
+                Order.status,
+                Order.total_amount,
+                Order.order_date,
+            )
+            .where(
+                Order.tenant_id == tenant_id,
+                Order.status.notin_([OrderStatus.CANCELLED.value, OrderStatus.RETURNED.value]),
+                Order.order_date >= start,
+                Order.order_date <= end,
+                # The last 4 digits narrow it down in SQL however the number is written
+                or_(*(Order.customer_phone.like(f"%{tail}") for tail in {k[-4:] for k in phone_keys})),
+            )
+            .order_by(desc(Order.order_date))
+        )
+        return [r for r in rows.all() if _phone_key(r.customer_phone) in phone_keys]
+
+    @staticmethod
+    async def find_possible_duplicates(db: AsyncSession, tenant_id: str, phone: str) -> list:
+        """Recent orders from the same phone, to warn staff before they type the same sale twice."""
+        key = _phone_key(phone)
+        now = datetime.utcnow()
+        return await OrderService._orders_with_phones(
+            db, tenant_id, {key} if key else set(), now - DUPLICATE_WINDOW, now + timedelta(days=1)
+        )
+
+    @staticmethod
+    async def _flag_duplicates(db: AsyncSession, tenant_id: str, orders: List[Order]) -> None:
+        """Marks orders still in progress that have a twin: same phone, placed within three days."""
+        in_progress = [o for o in orders if o.status in _OPEN_STATUSES and _phone_key(o.customer_phone)]
+        if not in_progress:
+            return
+        dates = [o.order_date for o in in_progress]
+        others = await OrderService._orders_with_phones(
+            db,
+            tenant_id,
+            {_phone_key(o.customer_phone) for o in in_progress},
+            min(dates) - DUPLICATE_WINDOW,
+            max(dates) + DUPLICATE_WINDOW,
+        )
+        for o in in_progress:
+            twin = next(
+                (
+                    r for r in others
+                    if r.id != o.id
+                    and _phone_key(r.customer_phone) == _phone_key(o.customer_phone)
+                    and abs(r.order_date - o.order_date) <= DUPLICATE_WINDOW
+                ),
+                None,
+            )
+            o.possible_duplicate_of = twin.order_number if twin else None
+
+    @staticmethod
+    async def set_order_campaign(
+        db: AsyncSession, tenant_id: str, order_id: str, campaign_id: Optional[str]
+    ) -> Order:
+        """Credits an order to a campaign picked by staff, or marks its campaign as unknown."""
+        order = await OrderService.get_order_detail(db, tenant_id, order_id)
+        campaign_id = (campaign_id or "").strip() or None
+        if campaign_id:
+            found = await db.execute(
+                select(MetaCampaign.id).where(
+                    MetaCampaign.tenant_id == tenant_id, MetaCampaign.campaign_id == campaign_id
+                )
+            )
+            if found.first() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found in this workspace"
+                )
+        attribution = order.attribution
+        if attribution is None:
+            attribution = OrderAttribution(tenant_id=tenant_id, order_id=order.id)
+            order.attribution = attribution
+        attribution.campaign_id = campaign_id
+        if campaign_id:
+            attribution.attribution_confidence = AttributionConfidence.FCOMMERCE_MANUAL.value
+        else:
+            attribution.utm_campaign = None
+            attribution.attribution_confidence = AttributionConfidence.ORGANIC.value
+        await db.commit()
+        await OrderService._invalidate_order_caches(tenant_id)
+        return await OrderService.get_order_detail(db, tenant_id, order_id)
 
     @staticmethod
     async def get_order_kpis(db: AsyncSession, tenant_id: str) -> OrderKPIStats:
@@ -678,6 +851,8 @@ class OrderService:
             except Exception:
                 pass
 
+        # Returned and cancelled orders earn nothing, so they are left out of the money figures
+        still_counts = Order.status.notin_([OrderStatus.CANCELLED.value, OrderStatus.RETURNED.value])
         stmt = select(
             func.count(Order.id).label("total_orders"),
             func.sum(case((Order.status == OrderStatus.PENDING.value, 1), else_=0)).label("pending"),
@@ -687,9 +862,9 @@ class OrderService:
             func.sum(case((Order.status == OrderStatus.DELIVERED.value, 1), else_=0)).label("delivered"),
             func.sum(case((Order.status == OrderStatus.CANCELLED.value, 1), else_=0)).label("cancelled"),
             func.sum(case((Order.status == OrderStatus.RETURNED.value, 1), else_=0)).label("returned"),
-            func.sum(case((Order.status != OrderStatus.CANCELLED.value, Order.total_amount), else_=Decimal("0.00"))).label("revenue"),
-            func.sum(case((Order.status != OrderStatus.CANCELLED.value, Order.total_cogs), else_=Decimal("0.00"))).label("cogs"),
-            func.sum(case((Order.status != OrderStatus.CANCELLED.value, Order.gross_profit), else_=Decimal("0.00"))).label("profit"),
+            func.sum(case((still_counts, money.revenue_expr()), else_=money.ZERO)).label("revenue"),
+            func.sum(case((still_counts, money.cogs_expr()), else_=money.ZERO)).label("cogs"),
+            func.sum(case((still_counts, money.packing_expr()), else_=money.ZERO)).label("packing"),
         ).where(Order.tenant_id == tenant_id)
 
         res = await db.execute(stmt)
@@ -703,15 +878,16 @@ class OrderService:
         delivered = int(row.delivered or 0)
         cancelled = int(row.cancelled or 0)
         returned = int(row.returned or 0)
-        total_revenue = row.revenue or Decimal("0.00")
-        total_cogs = row.cogs or Decimal("0.00")
-        total_profit = row.profit or Decimal("0.00")
+        total_revenue, total_cogs, total_packing = (
+            Decimal(str(v or 0)).quantize(Decimal("0.01")) for v in (row.revenue, row.cogs, row.packing)
+        )
+        total_profit = total_revenue - total_cogs - total_packing
 
         # AOV and Delivery/Return Rates
-        non_cancelled_orders = total_orders - cancelled
+        counted_orders = total_orders - cancelled - returned
         aov = (
-            round(total_revenue / Decimal(str(non_cancelled_orders)), 2)
-            if non_cancelled_orders > 0
+            round(total_revenue / Decimal(str(counted_orders)), 2)
+            if counted_orders > 0
             else Decimal("0.00")
         )
 

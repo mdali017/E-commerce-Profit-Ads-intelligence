@@ -7,6 +7,7 @@ import {
   CostCoverageStats,
   BulkCostItem,
   BulkCostUploadResult,
+  PaginatedProductsResponse,
   ProductVariant,
   WooCommerceProductSyncResponse,
   BulkMarginRuleRequest,
@@ -26,7 +27,30 @@ export interface ProductFilterParams {
   limit?: number;
 }
 
+export interface ProductPageParams {
+  search?: string;
+  category?: string;
+  has_cost?: boolean;
+  no_profit?: boolean;
+  page: number;
+  page_size: number;
+}
+
 export const productsApi = {
+  async getProductsPage(params: ProductPageParams): Promise<PaginatedProductsResponse> {
+    const query = new URLSearchParams({
+      page: String(params.page),
+      page_size: String(params.page_size),
+    });
+    if (params.search) query.append("search", params.search);
+    if (params.category) query.append("category", params.category);
+    if (params.has_cost !== undefined) query.append("has_cost", String(params.has_cost));
+    if (params.no_profit) query.append("no_profit", "true");
+    return apiClient<PaginatedProductsResponse>(`/products/paginated?${query}`, {
+      requiresTenant: true,
+    });
+  },
+
   async getProducts(params: ProductFilterParams = {}): Promise<Product[]> {
     const query = new URLSearchParams();
     if (params.search) query.append("search", params.search);

@@ -7,15 +7,18 @@ import { AlertTriangle, CheckCircle2, Package, Percent } from "lucide-react";
 interface ProductStatsProps {
   stats: CostCoverageStats | null;
   onFilterMissingCost: () => void;
+  onFilterNoProfit: () => void;
   selectedFilter: string;
 }
 
 export function ProductStats({
   stats,
   onFilterMissingCost,
+  onFilterNoProfit,
   selectedFilter,
 }: ProductStatsProps) {
   const isBusy = !stats;
+  const withoutProfit = stats?.products_without_profit ?? 0;
   const isHealthyCoverage = stats ? stats.cost_coverage_percentage >= 90 : true;
 
   return (
@@ -117,9 +120,22 @@ export function ProductStats({
             </span>
           )}
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            accurate P&amp;L
+            পণ্যে কেনা দাম বসানো আছে
           </span>
         </div>
+        {withoutProfit > 0 && (
+          <button
+            type="button"
+            onClick={onFilterNoProfit}
+            title="কেনা দাম আর প্যাকেজিং মিলে বিক্রির দামের সমান বা বেশি। দাম ভুল বসানো থাকলে ঠিক করুন।"
+            className="mt-2 flex items-center gap-1.5 text-left text-xs font-semibold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            {selectedFilter === "no_profit"
+              ? "লাভ নেই এমন পণ্য দেখানো হচ্ছে"
+              : `${withoutProfit}টিতে লাভ নেই, কেনা দাম যাচাই করুন`}
+          </button>
+        )}
       </div>
 
       {/* 4. Missing Cost Warning (Interactive Filter) */}

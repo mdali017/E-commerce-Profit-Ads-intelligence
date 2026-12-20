@@ -69,11 +69,13 @@ export const financeApi = {
 
   async getPnLTimeseries(
     startDate?: string,
-    endDate?: string
+    endDate?: string,
+    dateBasis: string = "delivery_date"
   ): Promise<PnLTimeSeriesPoint[]> {
     const params = new URLSearchParams();
     if (startDate) params.set("start_date", startDate);
     if (endDate) params.set("end_date", endDate);
+    params.set("date_basis", dateBasis);
 
     return apiClient<PnLTimeSeriesPoint[]>(
       `/finance/pnl/timeseries?${params.toString()}`,
@@ -85,11 +87,13 @@ export const financeApi = {
 
   async getBreakEvenAnalysis(
     startDate?: string,
-    endDate?: string
+    endDate?: string,
+    dateBasis: string = "delivery_date"
   ): Promise<BreakEvenAnalysis> {
     const params = new URLSearchParams();
     if (startDate) params.set("start_date", startDate);
     if (endDate) params.set("end_date", endDate);
+    params.set("date_basis", dateBasis);
 
     return apiClient<BreakEvenAnalysis>(
       `/finance/pnl/breakeven?${params.toString()}`,

@@ -70,6 +70,10 @@ export default function WorkspaceSettingsPage() {
   const [wsCurrency, setWsCurrency] = useState("BDT");
   const [wsTimezone, setWsTimezone] = useState("Asia/Dhaka");
   const [wsDateBasis, setWsDateBasis] = useState("order_date");
+  const [usdRate, setUsdRate] = useState("");
+  const [deliveryFee, setDeliveryFee] = useState("");
+  const [returnFee, setReturnFee] = useState("");
+  const [applyRateToPast, setApplyRateToPast] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
   // Invite form state
@@ -86,6 +90,14 @@ export default function WorkspaceSettingsPage() {
   const [creatingWs, setCreatingWs] = useState(false);
 
   const currentUser = authStorage.getUser();
+
+  const fillProfitSettings = useCallback((ws: Workspace) => {
+    const asText = (value?: number | null) => (value === null || value === undefined ? "" : String(Number(value)));
+    setUsdRate(asText(ws.usd_rate));
+    setDeliveryFee(asText(ws.default_delivery_fee));
+    setReturnFee(asText(ws.default_return_fee));
+    setApplyRateToPast(false);
+  }, []);
 
   const loadWorkspaceData = useCallback(async () => {
     setLoading(true);
@@ -120,6 +132,7 @@ export default function WorkspaceSettingsPage() {
       setWsCurrency(wsRes.currency);
       setWsTimezone(wsRes.timezone);
       setWsDateBasis(wsRes.date_basis || "order_date");
+      fillProfitSettings(wsRes);
       setUsage(usageRes);
       setMembers(memRes);
     } catch (err: any) {
@@ -127,7 +140,7 @@ export default function WorkspaceSettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fillProfitSettings]);
 
   useEffect(() => {
     loadWorkspaceData();
@@ -147,8 +160,13 @@ export default function WorkspaceSettingsPage() {
         currency: wsCurrency,
         timezone: wsTimezone,
         date_basis: wsDateBasis,
+        usd_rate: usdRate.trim() === "" ? null : Number(usdRate),
+        default_delivery_fee: deliveryFee.trim() === "" ? null : Number(deliveryFee),
+        default_return_fee: returnFee.trim() === "" ? null : Number(returnFee),
+        apply_usd_rate_to_past: applyRateToPast,
       });
       setWorkspace(updated);
+      fillProfitSettings(updated);
       setSuccessMsg("Workspace preferences saved successfully.");
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("tenantChanged", { detail: updated.id }));
@@ -477,6 +495,74 @@ export default function WorkspaceSettingsPage() {
               <option value="delivery_date">Delivery Date (COD Cash match)</option>
             </select>
           </div>
+        </div>
+
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3 text-xs">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">লাভের হিসাবের জন্য</h3>
+            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+              কুরিয়ার আসল চার্জ জানালে সেটাই ধরা হয়। না জানালে নিচের অঙ্ক ধরা হবে।
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {[
+              {
+                id: "usd-rate",
+                label: "1 ডলার = কত টাকা",
+                hint: "ডলারে কাটা বিজ্ঞাপন খরচের জন্য। ব্যাংক যে দামে কাটে সেটাই দিন।",
+                placeholder: "যেমন 122",
+                value: usdRate,
+                set: setUsdRate,
+              },
+              {
+                id: "delivery-fee",
+                label: "প্রতি পার্সেলে ডেলিভারি চার্জ (৳)",
+                hint: "খালি রাখলে ৳80 ধরা হবে।",
+                placeholder: "যেমন 80",
+                value: deliveryFee,
+                set: setDeliveryFee,
+              },
+              {
+                id: "return-fee",
+                label: "প্রতি ফেরতে বাড়তি চার্জ (৳)",
+                hint: "কুরিয়ার ফেরতের জন্য কিছু না কাটলে 0 দিন।",
+                placeholder: "যেমন 0",
+                value: returnFee,
+                set: setReturnFee,
+              },
+            ].map((field) => (
+              <div key={field.id}>
+                <label htmlFor={field.id} className="block text-slate-500 font-semibold mb-1.5">
+                  {field.label}
+                </label>
+                <input
+                  id={field.id}
+                  type="number"
+                  min="0"
+                  step="any"
+                  disabled={!canManage}
+                  placeholder={field.placeholder}
+                  value={field.value}
+                  onChange={(e) => field.set(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 disabled:opacity-60"
+                />
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">{field.hint}</p>
+              </div>
+            ))}
+          </div>
+          {canManage && (
+            <label className="flex items-start gap-2 text-slate-600 dark:text-slate-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={applyRateToPast}
+                onChange={(e) => setApplyRateToPast(e.target.checked)}
+                className="mt-0.5 w-4 h-4 rounded border-slate-300"
+              />
+              <span>
+                আগের বিজ্ঞাপন খরচও এই ডলারের দামে আবার হিসাব করুন। টিক না দিলে পুরোনো দিনের খরচ আগের দামেই থাকবে।
+              </span>
+            </label>
+          )}
         </div>
 
         {canManage && (

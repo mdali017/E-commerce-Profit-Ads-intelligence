@@ -125,8 +125,18 @@ class CostCoverageStats(BaseModel):
     products_with_cost: int
     products_missing_cost: int
     cost_coverage_percentage: float
+    products_without_profit: int = 0  # Cost and packaging reach or exceed the selling price
     total_variants: int
     variants_with_cost: int
+
+
+class PaginatedProductsResponse(BaseModel):
+    items: List[ProductResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    categories: List[str]
 
 
 # ==========================================

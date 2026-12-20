@@ -1,12 +1,13 @@
 import { apiClient } from "./api";
 import {
-  Order,
   OrderDetail,
   OrderCreateInput,
   OrderUpdateInput,
   OrderDeleteResult,
   OrderKPIStats,
   OrderStatus,
+  PaginatedOrdersResponse,
+  PossibleDuplicateOrder,
   WooCommerceSyncConfig,
   WooCommerceSyncConfigInput,
   WooCommerceSyncTestResult,
@@ -17,11 +18,9 @@ import {
 export interface OrderFilterParams {
   status?: string;
   source?: string;
-  payment_method?: string;
-  payment_status?: string;
   search?: string;
-  skip?: number;
-  limit?: number;
+  page?: number;
+  page_size?: number;
 }
 
 export interface WebhookVerifyResult {
@@ -36,22 +35,16 @@ export interface WebhookVerifyResult {
 }
 
 export const ordersApi = {
-  async getOrders(params: OrderFilterParams = {}): Promise<Order[]> {
+  async getOrdersPage(params: OrderFilterParams = {}): Promise<PaginatedOrdersResponse> {
     const query = new URLSearchParams();
     if (params.status && params.status !== "all") query.append("status", params.status);
     if (params.source && params.source !== "all") query.append("source", params.source);
-    if (params.payment_method && params.payment_method !== "all") {
-      query.append("payment_method", params.payment_method);
-    }
-    if (params.payment_status && params.payment_status !== "all") {
-      query.append("payment_status", params.payment_status);
-    }
     if (params.search) query.append("search", params.search.trim());
-    if (params.skip !== undefined) query.append("skip", String(params.skip));
-    if (params.limit !== undefined) query.append("limit", String(params.limit));
+    if (params.page !== undefined) query.append("page", String(params.page));
+    if (params.page_size !== undefined) query.append("page_size", String(params.page_size));
 
     const qs = query.toString();
-    return apiClient<Order[]>(`/orders/${qs ? `?${qs}` : ""}`, {
+    return apiClient<PaginatedOrdersResponse>(`/orders/paginated${qs ? `?${qs}` : ""}`, {
       requiresTenant: true,
     });
   },
@@ -72,6 +65,22 @@ export const ordersApi = {
     return apiClient<OrderDetail>("/orders/", {
       method: "POST",
       body: JSON.stringify(input),
+      requiresTenant: true,
+    });
+  },
+
+  async getPossibleDuplicates(phone: string): Promise<PossibleDuplicateOrder[]> {
+    const qs = new URLSearchParams({ phone });
+    return apiClient<PossibleDuplicateOrder[]>(`/orders/possible-duplicates?${qs.toString()}`, {
+      requiresTenant: true,
+    });
+  },
+
+  /** `null` marks the campaign as unknown. */
+  async setOrderCampaign(orderId: string, campaignId: string | null): Promise<OrderDetail> {
+    return apiClient<OrderDetail>(`/orders/${orderId}/campaign`, {
+      method: "PUT",
+      body: JSON.stringify({ campaign_id: campaignId }),
       requiresTenant: true,
     });
   },

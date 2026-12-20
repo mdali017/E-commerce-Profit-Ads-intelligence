@@ -4,6 +4,7 @@ from typing import Dict, Any, List
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redis import invalidate_money_caches
 from app.modules.orders.models import Order, OrderItem, OrderStatusHistory
 from app.modules.products.models import Product, ProductVariant
 
@@ -138,6 +139,7 @@ class OrderSyncQueueService:
             db.add(audit)
 
         await db.commit()
+        await invalidate_money_caches(tenant_id)
 
         logger.info(
             f"COGS backfill for tenant {tenant_id}: {updated_items_count} items updated across {len(affected_order_ids)} orders."

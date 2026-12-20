@@ -9,6 +9,7 @@ import {
   MetaEntityUpdateResponse,
   MetaAdSetItem,
   MetaAdItem,
+  UnattributedOrders,
 } from "@/types";
 
 export type AdsDateRange = "today" | "yesterday" | "last_7d" | "last_30d" | "all";
@@ -44,6 +45,13 @@ export const adsApi = {
     return apiClient<MetaCampaign[]>("/ads/campaigns", {
       requiresTenant: true,
     });
+  },
+
+  async getUnattributedOrders(dateRange: AdsDateRange = "last_30d"): Promise<UnattributedOrders> {
+    return apiClient<UnattributedOrders>(
+      `/ads/unattributed-orders?date_range=${encodeURIComponent(dateRange)}`,
+      { requiresTenant: true }
+    );
   },
 
   async getCampaignPerformance(

@@ -82,13 +82,12 @@ def _parse_datetime(val: Any) -> Optional[datetime]:
     if val is None or val == "":
         return None
     if isinstance(val, datetime):
-        return val.replace(tzinfo=None) if val.tzinfo else val
+        return val
     s = str(val).strip()
     if not s or s.lower() in ("none", "null", "-", "'-"):
         return None
     try:
-        iso = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        return iso.replace(tzinfo=None) if iso.tzinfo else iso
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError:
         pass
     for fmt in _DATE_FORMATS:
@@ -235,6 +234,7 @@ def parse_courier_export_file(filename: str, file_bytes: bytes) -> List[CourierI
             or row_map.get("charge")
         )
         cod_fee = _parse_decimal(row_map.get("cod_charge") or row_map.get("cod_fee"))
+        return_fee = _parse_decimal(row_map.get("return_charge") or row_map.get("return_fee"))
 
         parsed.append(
             CourierImportRow(
@@ -252,6 +252,7 @@ def parse_courier_export_file(filename: str, file_bytes: bytes) -> List[CourierI
                 collected_amount=collected_amount,
                 delivery_fee=delivery_fee,
                 cod_fee=cod_fee,
+                return_fee=return_fee,
                 raw_status=raw_status,
                 payment_status=_pick(row_map, ("payment_status",)),
                 rider_name=_pick(row_map, ("rider", "rider_name")),

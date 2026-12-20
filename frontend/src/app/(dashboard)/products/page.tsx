@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { Product, CostCoverageStats, ProductCreateInput, BulkCostItem, BulkCostUploadResult } from "@/types";
 import { productsApi } from "@/lib/products";
 import { getSessionCache, setSessionCache } from "@/lib/swr";
@@ -11,14 +11,19 @@ import { CostAuditModal } from "@/components/products/CostAuditModal";
 import { BulkUploadModal } from "@/components/products/BulkUploadModal";
 import { SmartCogsSetupModal, SmartCogsTab } from "@/components/products/SmartCogsSetupModal";
 import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
+import { TablePager } from "@/components/shared/TablePager";
 import { Plus, UploadCloud, AlertCircle, Percent, CheckCircle2, CloudDownload } from "lucide-react";
 
 const PRODUCTS_CACHE_KEY = "profitpulse_products_cache";
 const PRODUCTS_AUTO_REFRESH_MS = 60000;
+const DEFAULT_PAGE_SIZE = 50;
 
 interface ProductsCacheData {
   products: Product[];
   stats: CostCoverageStats | null;
+  total: number;
+  totalPages: number;
+  categories: string[];
 }
 
 export default function ProductsPage() {
@@ -32,7 +37,23 @@ export default function ProductsPage() {
   // Filters state
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
-  const [costFilter, setCostFilter] = useState("all"); // 'all' | 'has_cost' | 'missing'
+  const [costFilter, setCostFilter] = useState("all"); // 'all' | 'has_cost' | 'missing' | 'no_profit'
+  const [categories, setCategories] = useState<string[]>([]);
+
+  // Pagination state. `shownPage` is the page whose rows are on screen, `page` the one asked for.
+  const [page, setPage] = useState(1);
+  const [shownPage, setShownPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const currentViewRef = useRef("");
+  const isDefaultView =
+    !search.trim() && !categoryFilter && costFilter === "all" && page === 1 && pageSize === DEFAULT_PAGE_SIZE;
+
+  const changeCostFilter = (filter: string) => {
+    setCostFilter(filter);
+    setPage(1);
+  };
 
   // Modals state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -44,6 +65,7 @@ export default function ProductsPage() {
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
   // Load data with silent background revalidation
+  const view = JSON.stringify([search, categoryFilter, costFilter, page, pageSize]);
   const loadData = useCallback(async (silent = false) => {
     if (!silent && products.length === 0) setLoading(true);
     setError(null);
@@ -52,25 +74,37 @@ export default function ProductsPage() {
       if (costFilter === "has_cost") hasCostParam = true;
       if (costFilter === "missing") hasCostParam = false;
 
-      const [prodsData, statsData] = await Promise.all([
-        productsApi.getProducts({
+      const [pageData, statsData] = await Promise.all([
+        productsApi.getProductsPage({
           search: search.trim() || undefined,
           category: categoryFilter || undefined,
           has_cost: hasCostParam,
+          no_profit: costFilter === "no_profit",
+          page,
+          page_size: pageSize,
         }),
         productsApi.getCostCoverageStats(),
       ]);
+      if (currentViewRef.current !== view) return; // The user has moved on to other filters or another page
 
-      setProducts(prodsData);
+      setProducts(pageData.items);
+      setTotal(pageData.total);
+      setTotalPages(pageData.total_pages);
+      setPage(pageData.page);
+      setShownPage(pageData.page);
+      setCategories(pageData.categories);
       setStats(statsData);
       const now = new Date();
       setLastUpdatedAt(now);
       setNextUpdateAt(new Date(now.getTime() + PRODUCTS_AUTO_REFRESH_MS));
 
-      if (!search.trim() && !categoryFilter && costFilter === "all") {
+      if (isDefaultView) {
         setSessionCache<ProductsCacheData>(PRODUCTS_CACHE_KEY, {
-          products: prodsData,
+          products: pageData.items,
           stats: statsData,
+          total: pageData.total,
+          totalPages: pageData.total_pages,
+          categories: pageData.categories,
         });
       }
     } catch (err: any) {
@@ -79,19 +113,24 @@ export default function ProductsPage() {
     } finally {
       setLoading(false);
     }
-  }, [search, categoryFilter, costFilter, products.length]);
+  }, [search, categoryFilter, costFilter, page, pageSize, view, isDefaultView, products.length]);
 
   useEffect(() => {
+    currentViewRef.current = view;
     // 1. Immediately hydrate from client session cache for 0ms instant render
     const cached = getSessionCache<ProductsCacheData>(PRODUCTS_CACHE_KEY);
-    if (cached && !search.trim() && !categoryFilter && costFilter === "all") {
+    if (cached?.total !== undefined && isDefaultView) {
       setProducts(cached.products);
       setStats(cached.stats);
+      setTotal(cached.total);
+      setTotalPages(cached.totalPages);
+      setCategories(cached.categories);
+      setShownPage(1);
       setLoading(false);
     }
     // 2. Silently revalidate fresh metrics in background
     loadData(!!cached);
-  }, [loadData]);
+  }, [loadData, view, isDefaultView]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -99,15 +138,6 @@ export default function ProductsPage() {
     }, PRODUCTS_AUTO_REFRESH_MS);
     return () => clearInterval(interval);
   }, [loadData]);
-
-  // Unique categories for filter dropdown
-  const categories = useMemo(() => {
-    const set = new Set<string>();
-    products.forEach((p) => {
-      if (p.category) set.add(p.category);
-    });
-    return Array.from(set);
-  }, [products]);
 
   const clearOverviewSessionCache = () => {
     if (typeof window !== "undefined") {
@@ -282,9 +312,8 @@ export default function ProductsPage() {
       <ProductStats
         stats={stats}
         selectedFilter={costFilter}
-        onFilterMissingCost={() => {
-          setCostFilter(costFilter === "missing" ? "all" : "missing");
-        }}
+        onFilterMissingCost={() => changeCostFilter(costFilter === "missing" ? "all" : "missing")}
+        onFilterNoProfit={() => changeCostFilter(costFilter === "no_profit" ? "all" : "no_profit")}
       />
 
       {/* 2. Responsive Product Table */}
@@ -292,11 +321,17 @@ export default function ProductsPage() {
         products={products}
         loading={loading}
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(value) => {
+          setSearch(value);
+          setPage(1);
+        }}
         categoryFilter={categoryFilter}
-        onCategoryFilterChange={setCategoryFilter}
+        onCategoryFilterChange={(value) => {
+          setCategoryFilter(value);
+          setPage(1);
+        }}
         costFilter={costFilter}
-        onCostFilterChange={setCostFilter}
+        onCostFilterChange={changeCostFilter}
         categories={categories}
         onOpenAuditModal={(prod) => setAuditProduct(prod)}
         onOpenEditModal={(prod) => {
@@ -305,6 +340,22 @@ export default function ProductsPage() {
         }}
         onDeleteProduct={handleDeleteProduct}
         onInlineUpdateCost={handleInlineUpdateCost}
+        footer={
+          <TablePager
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            totalPages={totalPages}
+            itemCount={products.length}
+            noun="products"
+            fetching={page !== shownPage}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        }
       />
 
       {/* Smart COGS Setup Modal (Sync / Margin Rule / CSV / Single) */}

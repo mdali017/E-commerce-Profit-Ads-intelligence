@@ -24,6 +24,9 @@ from app.modules.orders.schemas import (
     OrderDetailResponse,
     OrderDeleteResponse,
     OrderKPIStats,
+    PaginatedOrdersResponse,
+    OrderCampaignUpdate,
+    PossibleDuplicate,
     WebhookVerifyRequest,
     WebhookVerifyResponse,
     WooCommerceSyncConfigUpsert,
@@ -663,6 +666,63 @@ async def list_orders(
         skip=skip,
         limit=limit,
     )
+
+
+@router.get(
+    "/paginated",
+    response_model=PaginatedOrdersResponse,
+    summary="List Orders (Paginated)",
+)
+async def list_orders_paginated(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    source_filter: Optional[str] = Query(None, alias="source"),
+    search: Optional[str] = Query(None, description="Search by order number, customer name, phone, or external ID"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=5, le=100),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """One page of orders with the total count, so the table can reach every order."""
+    return await OrderService.list_orders_paginated(
+        db,
+        context.tenant_id,
+        status_filter=status_filter,
+        source_filter=source_filter,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/possible-duplicates",
+    response_model=List[PossibleDuplicate],
+    summary="Recent Orders From the Same Phone",
+)
+async def get_possible_duplicates(
+    phone: str = Query(..., min_length=6, max_length=50),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """Checked while an order is typed in by hand, so the same sale is not counted twice."""
+    return await OrderService.find_possible_duplicates(db, context.tenant_id, phone)
+
+
+@router.put(
+    "/{order_id}/campaign",
+    response_model=OrderDetailResponse,
+    summary="Choose the Campaign an Order Came From",
+)
+async def set_order_campaign(
+    order_id: str,
+    body: OrderCampaignUpdate,
+    context: TenantContext = Depends(
+        require_roles([UserRole.OWNER, UserRole.ADMIN, UserRole.MARKETER, UserRole.OPERATOR])
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Used for phone and inbox orders, which Meta cannot tag by itself."""
+    return await OrderService.set_order_campaign(db, context.tenant_id, order_id, body.campaign_id)
 
 
 @router.get(

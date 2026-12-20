@@ -3,6 +3,8 @@ from decimal import Decimal
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.finance.schemas import DataQuality
+
 
 class ExecutiveKPIs(BaseModel):
     # Revenue & Profit
@@ -10,6 +12,13 @@ class ExecutiveKPIs(BaseModel):
     delivered_revenue: Decimal
     net_profit: Decimal
     net_margin_percent: float
+    total_expenses: Decimal = Decimal("0.00")  # delivered_revenue - total_expenses = net_profit
+
+    # Where the expenses went (ad spend and operating costs are further down)
+    product_cost: Decimal = Decimal("0.00")
+    courier_cost: Decimal = Decimal("0.00")
+    packaging_cost: Decimal = Decimal("0.00")
+    gateway_fees: Decimal = Decimal("0.00")
 
     # Advertising & True ROAS
     total_ad_spend: Decimal
@@ -68,13 +77,17 @@ class BleedingCampaignSummary(BaseModel):
 class SourceRevenueItem(BaseModel):
     source: str
     order_count: int
+    returned_count: int = 0
     total_revenue: Decimal
     percentage: float
 
 
 class DailyProfitTrendPoint(BaseModel):
     date: str
+    report_date: str
+    is_profitable: bool
     revenue: Decimal
+    delivered_revenue: Decimal
     ad_spend: Decimal
     cogs: Decimal
     net_profit: Decimal
@@ -102,6 +115,7 @@ class ExecutiveOverviewResponse(BaseModel):
     revenue_by_source: List[SourceRevenueItem]
     daily_trends: List[DailyProfitTrendPoint]
     integrations: Optional[IntegrationStatus] = None
+    data_quality: Optional[DataQuality] = None
 
 
 class AIBriefingGenerateRequest(BaseModel):

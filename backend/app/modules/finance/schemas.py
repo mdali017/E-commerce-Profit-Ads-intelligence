@@ -56,6 +56,23 @@ class PnLWaterfallItem(BaseModel):
     type: str  # "addition", "deduction", "subtotal", "metric"
 
 
+class DataQualityIssue(BaseModel):
+    code: str
+    count: int = 0
+    message: str
+    action_url: str
+    severity: str = "warning"  # "critical", "warning", "info"
+
+
+class DataQuality(BaseModel):
+    """What is missing or estimated inside the profit figures."""
+    is_complete: bool = True
+    issues: List[DataQualityIssue] = []
+    in_transit_orders: int = 0  # Not in the profit yet: the parcel has no outcome
+    in_transit_value: Decimal = Decimal("0.00")
+    ads_last_synced_at: Optional[datetime] = None
+
+
 class PnLSummaryResponse(BaseModel):
     currency: str = "BDT"
     date_basis: str  # "delivery_date" or "order_date"
@@ -87,6 +104,7 @@ class PnLSummaryResponse(BaseModel):
     contribution_margin_percent: float
 
     operating_expenses: Decimal
+    total_expenses: Decimal  # Everything deducted: product, courier, packaging, gateway, ads, operating
     net_profit: Decimal
     net_margin_percent: float
 
@@ -95,6 +113,7 @@ class PnLSummaryResponse(BaseModel):
     actual_delivered_roas: float
 
     waterfall: List[PnLWaterfallItem]
+    data_quality: DataQuality = DataQuality()
 
 
 # ==========================================
@@ -108,6 +127,7 @@ class PnLTimeSeriesPoint(BaseModel):
     cogs: Decimal
     courier_cost: Decimal
     packaging_handling: Decimal
+    payment_gateway_fees: Decimal = Decimal("0.00")
     ad_spend: Decimal
     operating_expense: Decimal
     gross_profit: Decimal
@@ -136,7 +156,7 @@ class BreakEvenAnalysisResponse(BaseModel):
 # ==========================================
 
 class ProductPnLItem(BaseModel):
-    product_id: str
+    product_id: Optional[str] = None  # Items typed by hand are not in the catalogue
     product_name: str
     sku: Optional[str] = None
     units_sold: int

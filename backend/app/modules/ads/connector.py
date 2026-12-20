@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import httpx
@@ -47,15 +48,62 @@ class MetaMarketingConnector:
 
     @staticmethod
     def _parse_actions_summary(insight_row: Dict[str, Any]) -> tuple[int, Decimal]:
-        purchases = 0
-        conversion_val = Decimal("0.00")
-        for action in insight_row.get("actions", []) or []:
-            if action.get("action_type") in ("purchase", "omni_purchase"):
-                purchases += int(float(action.get("value") or 0))
-        for val_action in insight_row.get("action_values", []) or []:
-            if val_action.get("action_type") in ("purchase", "omni_purchase"):
-                conversion_val += Decimal(str(val_action.get("value") or "0.00"))
-        return purchases, conversion_val
+        # Meta lists the same sale under both "omni_purchase" and "purchase"; counting both doubles it
+        def pick(rows: Any) -> Decimal:
+            by_type = {r.get("action_type"): Decimal(str(r.get("value") or "0")) for r in rows or []}
+            return by_type.get("omni_purchase", by_type.get("purchase", Decimal("0")))
+
+        return int(pick(insight_row.get("actions"))), pick(insight_row.get("action_values"))
+
+    @classmethod
+    async def _get_all_pages(cls, url: str, params: Dict[str, Any], what: str) -> List[Dict[str, Any]]:
+        """Reads every page of a Graph API list. Raises instead of returning a partial list."""
+        rows: List[Dict[str, Any]] = []
+        query = dict(params)
+        client = get_http_client()
+        for _ in range(200):
+            try:
+                resp = await client.get(url, params=query)
+            except Exception as e:
+                logger.warning(f"Meta Graph API {what} request failed: {type(e).__name__}")
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Could not reach Meta Graph API ({type(e).__name__}).",
+                )
+            if resp.status_code != 200:
+                try:
+                    err_msg = resp.json().get("error", {}).get("message") or resp.text[:160]
+                except Exception:
+                    err_msg = resp.text[:160]
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Meta Graph API rejected the {what} request (HTTP {resp.status_code}): {err_msg}",
+                )
+            data = resp.json()
+            rows.extend(data.get("data", []))
+            paging = data.get("paging") or {}
+            after = (paging.get("cursors") or {}).get("after")
+            if not paging.get("next") or not after:
+                return rows
+            query["after"] = after
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Meta returned too many pages of {what}."
+        )
+
+    @classmethod
+    async def fetch_account_currency(cls, account_id: str, access_token: str) -> Optional[str]:
+        """The currency Meta really bills this ad account in. None when it cannot be read."""
+        if cls._is_mock_token(access_token):
+            return None
+        try:
+            resp = await get_http_client().get(
+                f"{cls.GRAPH_API_BASE}/{cls.normalize_account_id(account_id)}",
+                params={"access_token": access_token, "fields": "currency"},
+            )
+            return (resp.json().get("currency") or None) if resp.status_code == 200 else None
+        except Exception as e:
+            logger.warning(f"Meta account currency lookup failed: {type(e).__name__}")
+            return None
 
     @classmethod
     async def fetch_campaigns(
@@ -68,50 +116,30 @@ class MetaMarketingConnector:
         clean_act_id = cls.normalize_account_id(account_id)
 
         if not cls._is_mock_token(access_token):
-            try:
-                url = f"{cls.GRAPH_API_BASE}/{clean_act_id}/campaigns"
-                params = {
+            rows = await cls._get_all_pages(
+                f"{cls.GRAPH_API_BASE}/{clean_act_id}/campaigns",
+                {
                     "access_token": access_token,
                     "fields": "id,name,objective,status,effective_status,daily_budget,lifetime_budget",
                     "limit": 100,
+                },
+                "campaigns",
+            )
+
+            def budget(value: Any) -> Optional[Decimal]:
+                return (Decimal(str(value)) / Decimal("100")).quantize(Decimal("0.01")) if value else None
+
+            return [
+                {
+                    "campaign_id": item["id"],
+                    "name": item["name"],
+                    "objective": item.get("objective", "OUTCOME_SALES"),
+                    "status": (item.get("status") or item.get("effective_status") or "ACTIVE").upper(),
+                    "daily_budget": budget(item.get("daily_budget")),
+                    "lifetime_budget": budget(item.get("lifetime_budget")),
                 }
-                client = get_http_client()
-                resp = await client.get(url, params=params)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    campaigns = []
-                    for item in data.get("data", []):
-                        raw_status = (item.get("status") or item.get("effective_status") or "ACTIVE").upper()
-                        campaigns.append({
-                            "campaign_id": item["id"],
-                            "name": item["name"],
-                            "objective": item.get("objective", "OUTCOME_SALES"),
-                            "status": raw_status,
-                            "daily_budget": (Decimal(str(item["daily_budget"])) / Decimal("100")).quantize(Decimal("0.01"))
-                            if item.get("daily_budget")
-                            else None,
-                            "lifetime_budget": (Decimal(str(item["lifetime_budget"])) / Decimal("100")).quantize(Decimal("0.01"))
-                            if item.get("lifetime_budget")
-                            else None,
-                        })
-                    return campaigns
-                err_msg = ""
-                try:
-                    err_msg = resp.json().get("error", {}).get("message") or resp.text[:160]
-                except Exception:
-                    err_msg = resp.text[:160]
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Meta Graph API rejected credentials (HTTP {resp.status_code}): {err_msg}",
-                )
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.warning(f"Meta Graph API campaigns request failed: {e}")
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Could not reach Meta Graph API: {e}",
-                )
+                for item in rows
+            ]
 
         # Resilient demo campaigns generator for Bangladeshi e-commerce
         return [
@@ -143,73 +171,54 @@ class MetaMarketingConnector:
 
     @classmethod
     async def fetch_insights(
-        cls, account_id: str, access_token: str, date_preset: str = "last_30d"
+        cls,
+        account_id: str,
+        access_token: str,
+        date_preset: str = "last_30d",
+        since: Optional[date] = None,
+        until: Optional[date] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fetches daily insights breakdown at campaign level.
         Extracts spend, impressions, clicks, CPC, CPM, and Meta reported purchase value.
+        An explicit since/until is preferred: Meta's own "last N days" presets leave out today.
         """
         clean_act_id = cls.normalize_account_id(account_id)
 
         if not cls._is_mock_token(access_token):
-            try:
-                url = f"{cls.GRAPH_API_BASE}/{clean_act_id}/insights"
-                params = {
-                    "access_token": access_token,
-                    "level": "campaign",
-                    "time_increment": 1,
-                    "date_preset": date_preset,
-                    "fields": "campaign_id,campaign_name,spend,impressions,clicks,cpc,cpm,ctr,actions,action_values,date_start",
-                    "limit": 100,
-                }
-                client = get_http_client()
-                resp = await client.get(url, params=params)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    insights = []
-                    for row in data.get("data", []):
-                        spend = Decimal(str(row.get("spend") or "0.00"))
-                        impressions = int(row.get("impressions") or 0)
-                        clicks = int(row.get("clicks") or 0)
-                        cpc = Decimal(str(row.get("cpc") or "0.00"))
-                        cpm = Decimal(str(row.get("cpm") or "0.00"))
-                        ctr = float(row.get("ctr") or 0.0)
+            params = {
+                "access_token": access_token,
+                "level": "campaign",
+                "time_increment": 1,
+                "fields": "campaign_id,campaign_name,spend,impressions,clicks,cpc,cpm,ctr,actions,action_values,date_start",
+                "limit": 200,
+            }
+            if since and until:
+                params["time_range"] = json.dumps({"since": since.isoformat(), "until": until.isoformat()})
+            else:
+                params["date_preset"] = date_preset
 
-                        # Parse purchases from actions array
-                        purchases = 0
-                        conversion_val = Decimal("0.00")
-                        for action in row.get("actions", []):
-                            if action.get("action_type") in ("purchase", "omni_purchase"):
-                                purchases += int(action.get("value") or 0)
-
-                        for val_action in row.get("action_values", []):
-                            if val_action.get("action_type") in ("purchase", "omni_purchase"):
-                                conversion_val += Decimal(str(val_action.get("value") or "0.00"))
-
-                        claimed_roas = float(conversion_val / spend) if spend > 0 else 0.0
-
-                        report_dt = datetime.strptime(row["date_start"], "%Y-%m-%d").date()
-
-                        insights.append({
-                            "campaign_id": row["campaign_id"],
-                            "campaign_name": row["campaign_name"],
-                            "report_date": report_dt,
-                            "spend": spend,
-                            "impressions": impressions,
-                            "clicks": clicks,
-                            "cpc": cpc,
-                            "cpm": cpm,
-                            "ctr": ctr,
-                            "meta_reported_purchases": purchases,
-                            "meta_reported_conversion_value": conversion_val,
-                            "meta_claimed_roas": round(claimed_roas, 2),
-                        })
-                    return insights
-                logger.warning(f"Meta Graph API insights returned HTTP {resp.status_code}: {resp.text[:160]}")
-                return []
-            except Exception as e:
-                logger.warning(f"Meta Graph API insights request failed: {e}")
-                return []
+            insights = []
+            for row in await cls._get_all_pages(
+                f"{cls.GRAPH_API_BASE}/{clean_act_id}/insights", params, "insights"
+            ):
+                spend = Decimal(str(row.get("spend") or "0.00"))
+                purchases, conversion_val = cls._parse_actions_summary(row)
+                insights.append({
+                    "campaign_id": row["campaign_id"],
+                    "campaign_name": row["campaign_name"],
+                    "report_date": datetime.strptime(row["date_start"], "%Y-%m-%d").date(),
+                    "spend": spend,
+                    "impressions": int(row.get("impressions") or 0),
+                    "clicks": int(row.get("clicks") or 0),
+                    "cpc": Decimal(str(row.get("cpc") or "0.00")),
+                    "cpm": Decimal(str(row.get("cpm") or "0.00")),
+                    "ctr": float(row.get("ctr") or 0.0),
+                    "meta_reported_purchases": purchases,
+                    "meta_reported_conversion_value": conversion_val,
+                    "meta_claimed_roas": round(float(conversion_val / spend), 2) if spend > 0 else 0.0,
+                })
+            return insights
 
         # Resilient simulation dataset for offline development & live testing
         today = date.today()

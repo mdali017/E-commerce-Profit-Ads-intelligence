@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { financeApi, ExpenseCategoryItem } from "@/lib/finance";
+import { localDateString } from "@/lib/dates";
 import { X, Plus, Calendar, DollarSign, Tag, Clock } from "lucide-react";
 
 interface ExpenseModalProps {
@@ -22,9 +23,7 @@ export function ExpenseModal({
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("rent");
   const [amount, setAmount] = useState("");
-  const [expenseDate, setExpenseDate] = useState(
-    new Date().toISOString().split("T")[0]
-  );
+  const [expenseDate, setExpenseDate] = useState(() => localDateString());
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurrencePeriod, setRecurrencePeriod] = useState("monthly");
   const [notes, setNotes] = useState("");

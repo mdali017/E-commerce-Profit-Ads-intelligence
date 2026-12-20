@@ -17,6 +17,7 @@ import { AdsStats } from "@/components/ads/AdsStats";
 import { CampaignTable } from "@/components/ads/CampaignTable";
 import { ConnectMetaModal } from "@/components/ads/ConnectMetaModal";
 import { CampaignDrilldownDrawer } from "@/components/ads/CampaignDrilldownDrawer";
+import { UnattributedOrdersCard } from "@/components/ads/UnattributedOrdersCard";
 import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
 import {
   TrendingUp,
@@ -327,6 +328,13 @@ export default function AdsPage() {
         onToggleStatus={handleToggleCampaignStatus}
         onUpdateBudget={handleUpdateCampaignBudget}
         onInspectCampaign={setSelectedCampaign}
+      />
+
+      {/* Phone and inbox orders that no campaign is credited for yet */}
+      <UnattributedOrdersCard
+        dateRange={dateRange}
+        refreshKey={lastUpdatedAt}
+        onAssigned={() => loadData(dateRange, true)}
       />
 
       {/* Campaign -> Ad Set -> Ad Slide-over Drawer */}

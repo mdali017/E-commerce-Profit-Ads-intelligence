@@ -102,6 +102,15 @@ export function CampaignTable({
             {campaigns.map((c) => {
               const isProfitable = c.blended_poas >= 1.0;
               const hasInflation = c.roas_inflation_percent > 20;
+              const hasSpend = Number(c.spend) > 0;
+              // "Accurate" is only fair when Meta claimed sales and some of them were delivered
+              const notComparable = !hasSpend
+                ? { label: "ডেটা নেই", hint: "এই সময়ে এই ক্যাম্পেইনের কোনো খরচ পাওয়া যায়নি" }
+                : c.delivered_orders_count === 0
+                ? { label: "ডেলিভারি নেই", hint: "এই ক্যাম্পেইনের কোনো অর্ডার এখনো ডেলিভারি হয়নি, তাই মেলানো যাচ্ছে না" }
+                : c.meta_claimed_roas === 0
+                ? { label: "Meta-র দাবি নেই", hint: "Meta এই ক্যাম্পেইনে কোনো বিক্রি দেখায়নি, তাই মেলানোর কিছু নেই" }
+                : null;
               const isUpdating = updatingCampaignId === c.campaign_id;
               const isEditingBudget = editingBudgetId === c.campaign_id;
               const nextStatus = c.status === "ACTIVE" ? "PAUSED" : "ACTIVE";
@@ -252,7 +261,9 @@ export function CampaignTable({
                   <td className="px-4 py-3.5 text-right">
                     <div
                       className={`font-black text-sm flex items-center justify-end gap-1 ${
-                        isProfitable
+                        !hasSpend
+                          ? "text-slate-500 dark:text-slate-400"
+                          : isProfitable
                           ? "text-emerald-600 dark:text-emerald-400"
                           : "text-rose-600 dark:text-rose-400"
                       }`}
@@ -271,6 +282,13 @@ export function CampaignTable({
                       <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200/80">
                         <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                         +{c.roas_inflation_percent}% Meta Gap
+                      </span>
+                    ) : notComparable ? (
+                      <span
+                        title={notComparable.hint}
+                        className="inline-flex items-center text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                      >
+                        {notComparable.label}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200/80">

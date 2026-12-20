@@ -1,5 +1,6 @@
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, EmailStr
+from decimal import Decimal
+from pydantic import BaseModel, EmailStr, Field
 from datetime import datetime
 from app.modules.workspaces.models import UserRole
 
@@ -20,11 +21,20 @@ class WorkspaceUpdate(BaseModel):
     timezone: Optional[str] = None
     date_basis: Optional[str] = None  # order_date or delivery_date
 
+    # Profit assumptions. Sending null clears the value again.
+    usd_rate: Optional[Decimal] = Field(default=None, gt=0, le=10000)
+    default_delivery_fee: Optional[Decimal] = Field(default=None, ge=0, le=100000)
+    default_return_fee: Optional[Decimal] = Field(default=None, ge=0, le=100000)
+    apply_usd_rate_to_past: bool = False  # Also re-price ad spend that was already synced
+
 
 class WorkspaceResponse(WorkspaceBase):
     id: str
     slug: str
     date_basis: str
+    usd_rate: Optional[Decimal] = None
+    default_delivery_fee: Optional[Decimal] = None
+    default_return_fee: Optional[Decimal] = None
     status: str = "active"
     plan_tier: str = "free"
     limits: Optional[Dict[str, Any]] = None

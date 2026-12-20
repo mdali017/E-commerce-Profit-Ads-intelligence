@@ -13,6 +13,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Index,
+    event,
 )
 from sqlalchemy.orm import relationship
 
@@ -31,6 +32,7 @@ class OrderSource(str, Enum):
     FACEBOOK = "facebook"
     MESSENGER = "messenger"
     WHATSAPP = "whatsapp"
+    PHONE = "phone_call"
 
 
 
@@ -67,6 +69,7 @@ class AttributionConfidence(str, Enum):
     MEDIUM = "medium"                # UTM campaign matched
     LOW = "low"                      # IP / referrer heuristic
     ORGANIC = "organic"              # Direct / non-ad traffic
+    FCOMMERCE_MANUAL = "fcommerce_manual"  # Staff picked the campaign by hand (phone / inbox orders)
 
 
 class Order(Base, TimestampMixin, TenantMixin):
@@ -79,6 +82,7 @@ class Order(Base, TimestampMixin, TenantMixin):
         Index("ix_orders_tenant_order_date", "tenant_id", "order_date"),
         Index("ix_orders_tenant_status", "tenant_id", "status"),
         Index("ix_orders_tenant_status_date", "tenant_id", "status", "order_date"),
+        Index("ix_orders_tenant_closed_at", "tenant_id", "closed_at"),
     )
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -111,6 +115,12 @@ class Order(Base, TimestampMixin, TenantMixin):
     total_handling_cost = Column(Numeric(12, 2), nullable=False, default=Decimal("0.00"))
     gross_profit = Column(Numeric(12, 2), nullable=False, default=Decimal("0.00"))
 
+    # Final outcome (what actually happened once the parcel closed)
+    closed_at = Column(DateTime, nullable=True)  # When it became delivered / returned / cancelled
+    is_partial_delivery = Column(Boolean, nullable=False, default=False)
+    realized_amount = Column(Numeric(12, 2), nullable=True)  # Money really earned; NULL = total_amount
+    realized_cogs = Column(Numeric(12, 2), nullable=True)    # Cost of goods the customer kept; NULL = not told by the user
+
     # Ingestion & Webhook tracking
     external_order_id = Column(String(100), nullable=True, index=True)
     idempotency_key = Column(String(100), nullable=True, index=True)
@@ -135,6 +145,29 @@ class Order(Base, TimestampMixin, TenantMixin):
         uselist=False,
         cascade="all, delete-orphan",
     )
+
+
+FINAL_ORDER_STATUSES = (
+    OrderStatus.DELIVERED.value,
+    OrderStatus.RETURNED.value,
+    OrderStatus.CANCELLED.value,
+)
+
+
+@event.listens_for(Order.status, "set")
+def _stamp_closed_at(order: Order, value, oldvalue, _initiator) -> None:
+    """
+    Every code path that changes an order's status stamps the outcome date here, so profit is
+    booked on the real delivery date and never moves when someone later edits a note.
+    Figures of an earlier outcome (a partial delivery, say) are dropped with it.
+    """
+    new_status = getattr(value, "value", value)
+    if new_status == getattr(oldvalue, "value", oldvalue):
+        return
+    order.closed_at = datetime.utcnow() if new_status in FINAL_ORDER_STATUSES else None
+    order.is_partial_delivery = False
+    order.realized_amount = None
+    order.realized_cogs = None
 
 
 class OrderItem(Base, TimestampMixin, TenantMixin):

@@ -45,9 +45,20 @@ from app.modules.couriers.crypto import encrypt_secret, decrypt_secret, mask_sec
 from app.modules.couriers.connectors.steadfast import SteadfastConnector
 from app.modules.couriers.connectors.pathao import PathaoConnector
 from app.modules.couriers.connectors.ecourier import ECourierConnector
+from app.modules.orders import money
 from app.modules.orders.models import Order, OrderStatus, OrderSource, PaymentMethod, PaymentStatus, OrderStatusHistory
 from app.modules.crm.service import CRMService
-from app.core.redis import get_cache, set_cache, delete_cache, delete_cache_prefix
+from app.modules.couriers.outcome import (
+    DELIVERED_STATUSES,
+    OpenOrderMatcher,
+    apply_outcome,
+    cod_fee_for,
+    local_to_utc,
+    resolve_return,
+)
+from app.modules.workspaces.models import Tenant
+from app.common.dates import utc_offset
+from app.core.redis import get_cache, set_cache, delete_cache_prefix, invalidate_money_caches
 
 logger = logging.getLogger("courier_service")
 
@@ -511,6 +522,7 @@ class CourierService:
         db.add(audit)
 
         await db.commit()
+        await invalidate_money_caches(tenant_id)
         stmt = (
             select(CourierShipment)
             .where(CourierShipment.id == shipment.id)
@@ -984,72 +996,43 @@ class CourierService:
         source: str = "webhook",
         collected_amount: Optional[Decimal] = None,
         delivery_fee: Optional[Decimal] = None,
+        return_fee: Optional[Decimal] = None,
     ) -> bool:
         """Applies shipment status change, updates linked Order + CRM, and logs event if changed."""
         old_status = shipment.status
         old_raw = shipment.raw_status
+        if source != "manual":
+            if old_status == ShipmentStatus.RETURNED and new_canonical == ShipmentStatus.CANCELLED:
+                new_canonical = ShipmentStatus.RETURNED  # Same "cancelled" message, already understood as a return
+            new_canonical = resolve_return(shipment.provider, new_canonical, old_raw)
         shipment.status = new_canonical
         shipment.raw_status = raw_status
 
         if delivery_fee is not None and delivery_fee > Decimal("0.00"):
             shipment.delivery_fee = delivery_fee
 
+        if return_fee is not None and return_fee > Decimal("0.00"):
+            shipment.return_fee = return_fee
+
         order: Optional[Order] = None
-        if new_canonical in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED):
-            shipment.collected_amount = (
-                collected_amount
-                if collected_amount is not None and collected_amount > Decimal("0.00")
-                else shipment.cod_amount
-            )
-            if not shipment.delivery_date:
-                shipment.delivery_date = datetime.utcnow()
-
-            order_res = await db.execute(select(Order).where(Order.id == shipment.order_id))
-            order = order_res.scalar_one_or_none()
-            if order and order.status != OrderStatus.DELIVERED.value:
-                prev = order.status
-                order.status = OrderStatus.DELIVERED.value
-                order.payment_status = PaymentStatus.PAID.value
-                db.add(
-                    OrderStatusHistory(
-                        order_id=order.id,
-                        tenant_id=order.tenant_id,
-                        from_status=prev,
-                        to_status=OrderStatus.DELIVERED.value,
-                        reason=f"Delivered by {shipment.provider.value.title()} (CID: {shipment.consignment_id})",
-                    )
+        is_final = new_canonical in (*DELIVERED_STATUSES, ShipmentStatus.RETURNED, ShipmentStatus.CANCELLED)
+        if is_final:
+            if new_canonical in DELIVERED_STATUSES:
+                shipment.collected_amount = (
+                    collected_amount
+                    if collected_amount is not None and collected_amount > Decimal("0.00")
+                    else shipment.cod_amount
                 )
+                if not shipment.delivery_date:
+                    shipment.delivery_date = datetime.utcnow()
 
-        elif new_canonical == ShipmentStatus.RETURNED:
-            order_res = await db.execute(select(Order).where(Order.id == shipment.order_id))
-            order = order_res.scalar_one_or_none()
-            if order and order.status != OrderStatus.RETURNED.value:
-                prev = order.status
-                order.status = OrderStatus.RETURNED.value
-                db.add(
-                    OrderStatusHistory(
-                        order_id=order.id,
-                        tenant_id=order.tenant_id,
-                        from_status=prev,
-                        to_status=OrderStatus.RETURNED.value,
-                        reason=f"Returned by customer via {shipment.provider.value.title()}",
-                    )
-                )
-
-        elif new_canonical == ShipmentStatus.CANCELLED:
-            order_res = await db.execute(select(Order).where(Order.id == shipment.order_id))
-            order = order_res.scalar_one_or_none()
-            if order and order.status == OrderStatus.IN_COURIER.value:
-                order.status = OrderStatus.CANCELLED.value
-                db.add(
-                    OrderStatusHistory(
-                        order_id=order.id,
-                        tenant_id=order.tenant_id,
-                        from_status=OrderStatus.IN_COURIER.value,
-                        to_status=OrderStatus.CANCELLED.value,
-                        reason=f"Shipment cancelled via {shipment.provider.value.title()}",
-                    )
-                )
+            order = (
+                await db.execute(select(Order).where(Order.id == shipment.order_id))
+            ).scalar_one_or_none()
+            if order:
+                history = apply_outcome(order, shipment)
+                if history:
+                    db.add(history)
 
         changed = (old_status != new_canonical) or (old_raw != raw_status)
         if changed or source == "webhook":
@@ -1066,17 +1049,11 @@ class CourierService:
             )
 
         await db.commit()
-        if changed:
-            await delete_cache(f"courier:kpis:{shipment.tenant_id}")
-            await delete_cache_prefix(f"overview:{shipment.tenant_id}:")
+        if changed or is_final:
+            await invalidate_money_caches(shipment.tenant_id)
 
         # Sync CRM profile metrics & optional Two-Way Store Sync when order transitions
-        if order and new_canonical in (
-            ShipmentStatus.DELIVERED,
-            ShipmentStatus.PARTIALLY_DELIVERED,
-            ShipmentStatus.RETURNED,
-            ShipmentStatus.CANCELLED,
-        ):
+        if order:
             try:
                 await CRMService.sync_customer_from_order(db, order.tenant_id, order)
             except Exception as e:
@@ -1170,6 +1147,11 @@ class CourierService:
             existing_order = existing_res.scalars().first()
             if existing_order:
                 return existing_order
+
+        matcher = await OpenOrderMatcher.load(db, tenant_id, phone=recipient_phone or "")
+        same_order = matcher.take(recipient_phone, cod_amount, booked_at=datetime.utcnow())
+        if same_order:
+            return same_order
 
         if shipment_status in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED):
             order_status = OrderStatus.DELIVERED.value
@@ -1315,7 +1297,7 @@ class CourierService:
                         recipient_city=order.shipping_city,
                         cod_amount=cod_amt,
                         delivery_fee=del_fee,
-                        cod_fee=(cod_amt * Decimal("0.01")).quantize(Decimal("0.01")),
+                        cod_fee=cod_fee_for(cod_amt),
                         last_polled_at=datetime.utcnow(),
                     )
                     db.add(shipment)
@@ -1334,8 +1316,7 @@ class CourierService:
 
         # Step 2: Poll all active shipments for connected provider(s)
         poll_summary = await poll_active_shipments(db, tenant_id=tenant_id, provider=provider)
-        await delete_cache(f"courier:kpis:{tenant_id}")
-        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await invalidate_money_caches(tenant_id)
 
         checked = int(poll_summary.get("checked", 0))
         updated = int(poll_summary.get("updated", 0))
@@ -1394,6 +1375,8 @@ class CourierService:
 
         connector = cls.get_connector(provider)
         is_mock = connector.is_mock_credential(cred)
+        tz_name = (await db.execute(select(Tenant.timezone).where(Tenant.id == tenant_id))).scalar_one_or_none()
+        offset = utc_offset(tz_name)
 
         normalized_items: List[Dict[str, Any]] = []
         seen_keys = set()
@@ -1426,13 +1409,14 @@ class CourierService:
                     "collected_amount": row.collected_amount,
                     "delivery_fee": row.delivery_fee,
                     "cod_fee": row.cod_fee,
+                    "return_fee": row.return_fee,
                     "raw_status": row.raw_status,
                     "payment_status": row.payment_status,
                     "rider_name": row.rider_name,
                     "rider_phone": row.rider_phone,
                     "notes": row.notes,
-                    "created_at": row.created_at,
-                    "delivery_date": row.delivery_date,
+                    "created_at": local_to_utc(row.created_at, offset),
+                    "delivery_date": local_to_utc(row.delivery_date, offset),
                 }
             )
 
@@ -1560,6 +1544,16 @@ class CourierService:
                 if o.external_order_id:
                     order_by_inv[o.external_order_id] = o
 
+        # Orders behind the parcels we already know, so a re-import also brings them up to date
+        order_by_id: Dict[str, Order] = {}
+        known_order_ids = list({s.order_id for s in ship_by_cid.values() if s.tenant_id == tenant_id})
+        for i in range(0, len(known_order_ids), 400):
+            for o in (
+                await db.execute(select(Order).where(Order.id.in_(known_order_ids[i : i + 400])))
+            ).scalars().all():
+                order_by_id[o.id] = o
+        open_orders = await OpenOrderMatcher.load(db, tenant_id)
+
         # Step 3: Batch-create / update Orders, Shipments, and Tracking Events
         results: List[CourierImportItemResult] = []
         imported_count = 0
@@ -1569,6 +1563,7 @@ class CourierService:
         new_orders: List[Order] = []
         new_shipments: List[CourierShipment] = []
         new_events: List[CourierTrackingEvent] = []
+        new_history: List[OrderStatusHistory] = []
 
         for idx, item in enumerate(normalized_items):
             cid = item.get("consignment_id")
@@ -1636,15 +1631,17 @@ class CourierService:
                 if item.get("delivery_fee") is not None
                 else (tracking.get("delivery_fee") if tracking and tracking.get("delivery_fee") is not None else Decimal("0.00"))
             )
-            cod_fee = (
-                item.get("cod_fee")
-                if item.get("cod_fee") is not None
-                else (cod_amt * Decimal("0.01")).quantize(Decimal("0.01"))
+            cod_fee = item.get("cod_fee") if item.get("cod_fee") is not None else cod_fee_for(cod_amt)
+            return_fee = item.get("return_fee") or Decimal("0.00")
+            existing_ship = ship_by_cid.get(resolved_cid) or ship_by_trk.get(resolved_trk)
+            canonical = resolve_return(
+                provider, canonical, existing_ship.raw_status if existing_ship else None, del_fee
             )
-            is_delivered = canonical in (ShipmentStatus.DELIVERED, ShipmentStatus.PARTIALLY_DELIVERED)
+            is_delivered = canonical in DELIVERED_STATUSES
+            # A blank or zero "collected" on a delivered parcel means the file does not know it
             collected_amt = (
                 item.get("collected_amount")
-                if item.get("collected_amount") is not None
+                if item.get("collected_amount")
                 else (
                     tracking.get("collected_amount")
                     if tracking and tracking.get("collected_amount") is not None and tracking.get("collected_amount") > Decimal("0.00")
@@ -1656,9 +1653,9 @@ class CourierService:
                 and str(item.get("payment_status") or "").strip().lower() == "paid"
             )
             created_dt = item.get("created_at") or now
-            delivery_dt = item.get("delivery_date") or (created_dt if is_delivered else None)
+            reported_dt = item.get("delivery_date")
+            delivery_dt = reported_dt or (created_dt if is_delivered else None)
 
-            existing_ship = ship_by_cid.get(resolved_cid) or ship_by_trk.get(resolved_trk)
             if existing_ship:
                 if existing_ship.tenant_id != tenant_id:
                     failed_count += 1
@@ -1677,10 +1674,26 @@ class CourierService:
                 existing_ship.last_polled_at = now
                 if del_fee > Decimal("0.00"):
                     existing_ship.delivery_fee = del_fee
+                if return_fee > Decimal("0.00"):
+                    existing_ship.return_fee = return_fee
+                if item.get("cod_fee") is not None:
+                    existing_ship.cod_fee = item["cod_fee"]
                 if is_delivered:
-                    existing_ship.collected_amount = collected_amt
-                    if not existing_ship.delivery_date:
-                        existing_ship.delivery_date = delivery_dt or now
+                    existing_ship.collected_amount = (
+                        collected_amt if collected_amt > Decimal("0.00") else existing_ship.cod_amount
+                    )
+                    if reported_dt or not existing_ship.delivery_date:
+                        existing_ship.delivery_date = reported_dt or now
+                known_order = order_by_id.get(existing_ship.order_id)
+                if known_order:
+                    history = apply_outcome(
+                        known_order,
+                        existing_ship,
+                        closed_at=reported_dt,
+                        reason=f"Updated from {provider.value.title()} file import ({raw_st})",
+                    )
+                    if history:
+                        new_history.append(history)
                 if is_paid_settlement and not existing_ship.is_settled:
                     existing_ship.is_settled = True
                     existing_ship.settled_at = delivery_dt or now
@@ -1724,6 +1737,9 @@ class CourierService:
 
             order = order_by_inv.get(resolved_inv) if resolved_inv else None
             if not order:
+                order = open_orders.take(rec_phone, cod_amt, booked_at=created_dt)
+            is_own_order = order is not None
+            if not order:
                 if is_delivered:
                     order_status = OrderStatus.DELIVERED.value
                     pay_status = PaymentStatus.PAID.value
@@ -1758,6 +1774,8 @@ class CourierService:
                     created_at=created_dt,
                     updated_at=delivery_dt or created_dt,
                 )
+                if order.closed_at is not None:
+                    order.closed_at = delivery_dt or created_dt
                 new_orders.append(order)
                 order_by_inv[order_num] = order
 
@@ -1779,6 +1797,7 @@ class CourierService:
                 collected_amount=collected_amt,
                 delivery_fee=del_fee,
                 cod_fee=cod_fee,
+                return_fee=return_fee,
                 is_settled=is_paid_settlement,
                 settled_at=(delivery_dt or now) if is_paid_settlement else None,
                 delivery_date=delivery_dt,
@@ -1790,6 +1809,14 @@ class CourierService:
                 updated_at=delivery_dt or created_dt,
             )
             new_shipments.append(shipment)
+            history = apply_outcome(
+                order,
+                shipment,
+                closed_at=reported_dt if is_own_order else None,
+                reason=f"Updated from {provider.value.title()} file import ({raw_st})",
+            )
+            if history:
+                new_history.append(history)
             ship_by_cid[resolved_cid] = shipment
             if resolved_trk:
                 ship_by_trk[resolved_trk] = shipment
@@ -1827,11 +1854,12 @@ class CourierService:
             await db.flush()
         if new_events:
             db.add_all(new_events)
+        if new_history:
+            db.add_all(new_history)
         cred.last_synced_at = now
         cred.last_sync_error = None
         await db.commit()
-        await delete_cache(f"courier:kpis:{tenant_id}")
-        await delete_cache_prefix(f"overview:{tenant_id}:")
+        await invalidate_money_caches(tenant_id)
 
         return CourierImportResponse(
             provider=provider,
@@ -1985,6 +2013,14 @@ class CourierService:
         elif payload.get("delivery_charge") is not None:
             delivery_fee = Decimal(str(payload["delivery_charge"]))
 
+        return_fee = None
+        if payload.get("return_charge") is not None or payload.get("return_fee") is not None:
+            return_fee = Decimal(str(payload.get("return_charge") or payload.get("return_fee") or 0))
+
+        # On delivery some couriers (Steadfast) send only cod_amount, already lowered to what was collected
+        if collected_amt is None and shipment and new_canonical in DELIVERED_STATUSES:
+            collected_amt = cod_amount_payload
+
         if not shipment:
             if not cred:
                 return {"status": "ignored", "reason": f"Courier {provider.value} is not connected for this workspace."}
@@ -2023,7 +2059,7 @@ class CourierService:
                 recipient_city=rec_city or order.shipping_city,
                 cod_amount=cod_amt,
                 delivery_fee=delivery_fee or Decimal("0.00"),
-                cod_fee=(cod_amt * Decimal("0.01")).quantize(Decimal("0.01")),
+                cod_fee=cod_fee_for(cod_amt),
             )
             db.add(shipment)
             await db.flush()
@@ -2046,13 +2082,14 @@ class CourierService:
             source="webhook",
             collected_amount=collected_amt,
             delivery_fee=delivery_fee,
+            return_fee=return_fee,
         )
 
         return {
             "status": "success",
             "consignment_id": shipment.consignment_id,
             "old_status": old_status_val,
-            "new_status": new_canonical.value,
+            "new_status": shipment.status.value,
         }
 
     # ==========================================
@@ -2164,6 +2201,11 @@ class CourierService:
                 )
             )
 
+        # Same rule as the P&L: a parcel is charged once it was delivered or came back
+        cfg = await money.load_money_settings(db, tenant_id)
+        charged = money.shipment_is_charged_expr()
+        delivery_fee, _, _ = money.shipment_cost_parts(cfg)
+
         agg_stmt = select(
             func.count(CourierShipment.id).label("total"),
             func.coalesce(
@@ -2203,8 +2245,8 @@ class CourierService:
             ).label("cancelled"),
             func.coalesce(func.sum(CourierShipment.cod_amount), Decimal("0.00")).label("total_cod"),
             func.coalesce(func.sum(CourierShipment.collected_amount), Decimal("0.00")).label("total_collected"),
-            func.coalesce(func.sum(CourierShipment.delivery_fee), Decimal("0.00")).label("total_del_fees"),
-            func.coalesce(func.sum(CourierShipment.cod_fee), Decimal("0.00")).label("total_cod_fees"),
+            func.sum(case((charged, delivery_fee), else_=money.ZERO)).label("delivery_fees"),
+            func.sum(case((charged, money.shipment_cost_expr(cfg)), else_=money.ZERO)).label("charges"),
             func.coalesce(
                 func.sum(
                     case(
@@ -2221,7 +2263,7 @@ class CourierService:
                 Decimal("0.00"),
             ).label("unsettled"),
             hours_expr.label("avg_hours"),
-        ).where(CourierShipment.tenant_id == tenant_id)
+        ).join(Order, CourierShipment.order_id == Order.id).where(CourierShipment.tenant_id == tenant_id)
 
         row = (await db.execute(agg_stmt)).one()
 
@@ -2232,14 +2274,14 @@ class CourierService:
         returned = int(row.returned or 0)
         cancelled = int(row.cancelled or 0)
 
-        delivery_rate = round((delivered / total * 100), 2) if total > 0 else 0.0
-        return_rate = round((returned / total * 100), 2) if total > 0 else 0.0
+        finished = delivered + returned  # Parcels still on the way have no outcome yet
+        delivery_rate = round((delivered / finished * 100), 2) if finished > 0 else 0.0
+        return_rate = round((returned / finished * 100), 2) if finished > 0 else 0.0
 
         total_cod = Decimal(str(row.total_cod or "0.00"))
         total_collected = Decimal(str(row.total_collected or "0.00"))
-        total_del_fees = Decimal(str(row.total_del_fees or "0.00"))
-        total_cod_fees = Decimal(str(row.total_cod_fees or "0.00"))
-        total_charges = total_del_fees + total_cod_fees
+        delivery_fees = Decimal(str(row.delivery_fees or 0)).quantize(money.CENT)
+        total_charges = Decimal(str(row.charges or 0)).quantize(money.CENT)
         unsettled = Decimal(str(row.unsettled or "0.00"))
         avg_hours = round(float(row.avg_hours), 1) if row.avg_hours is not None else None
 
@@ -2254,7 +2296,7 @@ class CourierService:
             return_rate=return_rate,
             total_cod_amount=total_cod,
             total_collected_amount=total_collected,
-            total_delivery_fees=total_del_fees,
+            total_delivery_fees=delivery_fees,
             total_courier_charges=total_charges,
             unsettled_balance=unsettled,
             avg_delivery_hours=avg_hours,
@@ -2360,40 +2402,49 @@ class CourierService:
     async def get_cost_analysis(
         cls, db: AsyncSession, tenant_id: str, days: int = 30
     ) -> CostAnalysisResponse:
+        """What each courier charged for finished parcels, by the same rule as the P&L."""
         cutoff = datetime.utcnow() - timedelta(days=days)
-        shipments = (
+        cfg = await money.load_money_settings(db, tenant_id)
+        delivery, cod, returned = money.shipment_cost_parts(cfg)
+        rows = (
             await db.execute(
-                select(CourierShipment).where(
+                select(
+                    CourierShipment.provider,
+                    func.count(CourierShipment.id).label("parcels"),
+                    func.sum(delivery).label("delivery"),
+                    func.sum(cod).label("cod"),
+                    func.sum(returned).label("returned"),
+                    func.sum(CourierShipment.collected_amount).label("collected"),
+                )
+                .join(Order, CourierShipment.order_id == Order.id)
+                .where(
                     and_(
                         CourierShipment.tenant_id == tenant_id,
                         CourierShipment.created_at >= cutoff,
+                        money.shipment_is_charged_expr(),
                     )
                 )
+                .group_by(CourierShipment.provider)
             )
-        ).scalars().all()
-
-        by_provider: Dict[CourierProvider, List[CourierShipment]] = {}
-        for s in shipments:
-            by_provider.setdefault(s.provider, []).append(s)
+        ).all()
 
         breakdown: List[ProviderCostBreakdown] = []
         tot_del = Decimal("0.00")
         tot_cod = Decimal("0.00")
         tot_ret = Decimal("0.00")
 
-        for prov, plist in by_provider.items():
-            d_fee = sum((x.delivery_fee for x in plist), Decimal("0.00"))
-            c_fee = sum((x.cod_fee for x in plist), Decimal("0.00"))
-            r_fee = sum((x.return_fee for x in plist), Decimal("0.00"))
+        for row in rows:
+            d_fee, c_fee, r_fee, collected = (
+                Decimal(str(v or 0)).quantize(money.CENT) for v in (row.delivery, row.cod, row.returned, row.collected)
+            )
             total_c = d_fee + c_fee + r_fee
-            collected = sum((x.collected_amount for x in plist), Decimal("0.00"))
-            cnt = len(plist)
+            cnt = row.parcels
             tot_del += d_fee
             tot_cod += c_fee
             tot_ret += r_fee
             breakdown.append(
                 ProviderCostBreakdown(
-                    provider=prov,
+                    provider=row.provider,
                     shipment_count=cnt,
                     delivery_fees=d_fee,
                     cod_fees=c_fee,

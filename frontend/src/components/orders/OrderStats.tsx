@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { OrderKPIStats } from "@/types";
 import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
+import { outcomeRate } from "@/lib/rates";
 import {
   ShoppingBag,
   Clock,
@@ -118,8 +120,10 @@ export function OrderStats({
             <MetricValueLoader width="w-32" height="h-3" />
           ) : stats.pending_orders > 0 ? (
             "⚡ Action required by operator"
-          ) : (
+          ) : stats.total_orders > 0 ? (
             "All orders confirmed"
+          ) : (
+            "এখনো কোনো অর্ডার নেই"
           )}
         </div>
       </div>
@@ -161,7 +165,7 @@ export function OrderStats({
                 </span>
               </div>
               <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                {stats.delivery_rate_percent}% rate
+                {outcomeRate(stats.delivery_rate_percent, stats.delivered_orders, stats.returned_orders)} rate
               </span>
             </>
           )}
@@ -171,7 +175,10 @@ export function OrderStats({
           {isBusy ? (
             <MetricValueLoader width="w-20" height="h-3" />
           ) : (
-            <span>{stats.return_rate_percent}% ({stats.returned_orders} returned)</span>
+            <span>
+              {outcomeRate(stats.return_rate_percent, stats.delivered_orders, stats.returned_orders)} (
+              {stats.returned_orders} returned)
+            </span>
           )}
         </div>
       </div>
@@ -180,7 +187,7 @@ export function OrderStats({
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Gross Profit (Locked)
+            পণ্য বিক্রির লাভ
           </span>
           <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
             <TrendingUp className="w-5 h-5" />
@@ -211,6 +218,13 @@ export function OrderStats({
             COGS: {isBusy ? <MetricValueLoader width="w-12" height="h-3" /> : formatCurrency(stats.total_cogs)}
           </span>
         </div>
+        <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+          কুরিয়ার, বিজ্ঞাপন ও অন্য খরচ এখানে বাদ যায়নি। আসল লাভ{" "}
+          <Link href="/pnl" className="font-semibold text-blue-700 dark:text-blue-300 hover:underline">
+            P&amp;L পাতায়
+          </Link>
+          ।
+        </p>
       </div>
     </div>
   );

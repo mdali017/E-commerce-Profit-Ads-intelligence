@@ -3,7 +3,7 @@ import logging
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import List, Optional, Tuple, Dict, Any
-from sqlalchemy import select, and_, or_, func, desc
+from sqlalchemy import select, and_, or_, case, func, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -29,6 +29,9 @@ from app.modules.finance.service import FinanceService
 from app.modules.couriers.service import CourierService
 from app.modules.crm.service import CRMService
 from app.modules.ads.service import AdsService
+from app.common.dates import local_today, utc_bounds, utc_offset
+from app.modules.finance.ledger import closing_date_expr
+from app.modules.orders import money
 from app.modules.orders.models import Order, OrderStatus, StoreWebhookConnection
 from app.modules.ads.models import MetaAdAccount
 from app.modules.couriers.models import CourierCredential
@@ -51,9 +54,10 @@ class AnalyticsService:
         date_range: str = "last_7_days",
         custom_start: Optional[date] = None,
         custom_end: Optional[date] = None,
+        today: Optional[date] = None,
     ) -> Tuple[date, date]:
-        """Resolves date string into start and end dates."""
-        today = date.today()
+        """Resolves date string into start and end dates. `today` is the shop's own calendar day."""
+        today = today or local_today()
         if date_range == "today":
             return today, today
         elif date_range == "yesterday":
@@ -85,7 +89,10 @@ class AnalyticsService:
         P&L Net Profit, Ad Spend & True ROAS, Courier Delivery Success %, Unsettled COD Cash,
         Bleeding Ad alerts, and revenue distribution by source.
         """
-        start_date, end_date = cls.resolve_date_range(date_range, custom_start, custom_end)
+        money_cfg = await money.load_money_settings(db, tenant_id)
+        start_date, end_date = cls.resolve_date_range(
+            date_range, custom_start, custom_end, today=local_today(money_cfg.timezone)
+        )
 
         # Check Upstash Redis Cache first (TTL: 5 minutes)
         cache_key = f"overview:{tenant_id}:{date_range}:{start_date.isoformat()}:{end_date.isoformat()}"
@@ -105,29 +112,11 @@ class AnalyticsService:
         # 3. CRM & Retention KPIs
         crm_kpis = await CRMService.get_crm_kpis(db, tenant_id)
 
-        start_dt = datetime.combine(start_date, datetime.min.time())
-        end_dt = datetime.combine(end_date, datetime.max.time())
-
-        # 4. Period Orders Volume & Status Counts (utilizing composite index ix_orders_tenant_order_date)
-        orders_stmt = select(
-            Order.status,
-            func.count(Order.id).label("count"),
-            func.coalesce(func.sum(Order.total_amount), Decimal("0.00")).label("revenue"),
-        ).where(
-            and_(
-                Order.tenant_id == tenant_id,
-                Order.order_date >= start_dt,
-                Order.order_date <= end_dt,
-            )
-        ).group_by(Order.status)
-        orders_res = await db.execute(orders_stmt)
-        status_map = {row.status: row.count for row in orders_res.all()}
-
-        total_orders = sum(status_map.values())
-        delivered_orders = status_map.get(OrderStatus.DELIVERED.value, 0)
-        returned_orders = status_map.get(OrderStatus.RETURNED.value, 0)
-        cancelled_orders = status_map.get(OrderStatus.CANCELLED.value, 0)
-
+        # 4. Parcel results come from the P&L, so these counts belong to the same orders as the profit
+        total_orders = pnl.total_orders_placed
+        delivered_orders = pnl.delivered_orders_count
+        returned_orders = pnl.returned_orders_count
+        cancelled_orders = pnl.cancelled_orders_count
         completed_pool = delivered_orders + returned_orders
         delivery_success_rate = (
             round((delivered_orders / completed_pool) * 100.0, 1) if completed_pool > 0 else 0.0
@@ -148,24 +137,32 @@ class AnalyticsService:
         # 6. Break-Even ROAS Benchmark (already calculated in pnl, zero extra DB overhead)
         break_even_roas = pnl.breakeven_roas
 
-        # 7. Bleeding Campaigns Detection
+        # 7. Bleeding Campaigns Detection. Always judged on 30 days: parcels of a recent ad are still on the way
         camp_perf = await AdsService.get_campaign_performance(db, tenant_id)
+        unknown_delivered = 0
+        if any(c.spend >= Decimal("1000.00") and c.delivered_orders_count == 0 for c in camp_perf):
+            unknown_delivered = (
+                await AdsService.get_unattributed_orders(db, tenant_id, limit=0)
+            ).delivered_count
         bleeding_campaigns: List[BleedingCampaignSummary] = []
-        meta_claimed_roas_weighted = 0.0
-        total_meta_spend = Decimal("0.00")
 
         for camp in camp_perf:
-            total_meta_spend += camp.spend
-            if camp.spend > 0:
-                meta_claimed_roas_weighted += camp.meta_claimed_roas * float(camp.spend)
-
             is_bleeding = False
             diagnostic = ""
             recommendation = ""
             severity = "warning"
 
+            # Condition 0: Nothing is credited to it, but there are delivered orders nobody has tagged
+            if camp.spend >= Decimal("1000.00") and camp.delivered_orders_count == 0 and unknown_delivered > 0:
+                is_bleeding = True
+                severity = "warning"
+                diagnostic = (
+                    f"৳{camp.spend:,.2f} খরচ হয়েছে, কিন্তু এই ক্যাম্পেইনের নামে কোনো ডেলিভারি চিহ্নিত নেই। "
+                    f"তবে {unknown_delivered}টি ডেলিভারি হওয়া অর্ডারের ক্যাম্পেইন জানা নেই, সেগুলো এখান থেকেও আসতে পারে।"
+                )
+                recommendation = "আগে Ads পাতায় অর্ডারগুলোর ক্যাম্পেইন বাছাই করুন, তারপর বন্ধ করার সিদ্ধান্ত নিন।"
             # Condition 1: High spend with 0 deliveries or negative profit
-            if camp.spend >= Decimal("1000.00") and (camp.delivered_orders_count == 0 or camp.actual_gross_profit <= Decimal("0.00")):
+            elif camp.spend >= Decimal("1000.00") and (camp.delivered_orders_count == 0 or camp.actual_gross_profit <= Decimal("0.00")):
                 is_bleeding = True
                 severity = "critical"
                 diagnostic = f"৳{camp.spend:,.2f} স্পেন্ড সত্ত্বেও কোন ডেলিভারি অর্ডার আসেনি অথবা নিট লোকসান হয়েছে।"
@@ -198,17 +195,17 @@ class AnalyticsService:
                     )
                 )
 
-        avg_claimed_roas = (
-            round(meta_claimed_roas_weighted / float(total_meta_spend), 2)
-            if total_meta_spend > Decimal("0.00")
-            else 0.0
-        )
+        # Meta's own claim, for the same days as the rest of the dashboard
+        period_perf = await AdsService.get_campaign_performance(db, tenant_id, period=(start_date, end_date))
+        meta_spend = sum((c.spend for c in period_perf), Decimal("0.00"))
+        meta_revenue = sum((c.meta_reported_conversion_value for c in period_perf), Decimal("0.00"))
+        avg_claimed_roas = round(float(meta_revenue / meta_spend), 2) if meta_spend > 0 else 0.0
 
         # 8. Dynamic Alert Evaluation & Synchronization
         await cls._sync_system_alerts(
             db=db,
             tenant_id=tenant_id,
-            bleeding_campaigns=bleeding_campaigns,
+            bleeding_campaigns=[c for c in bleeding_campaigns if c.severity == "critical"],
             unsettled_balance=courier_kpis.unsettled_balance,
             return_rate=return_rate,
             high_risk_cust_count=crm_kpis.high_risk_customers_count,
@@ -229,30 +226,36 @@ class AnalyticsService:
         alerts_res = await db.execute(alerts_stmt)
         active_alerts = [AlertResponse.model_validate(a) for a in alerts_res.scalars().all()]
 
-        # 9. Revenue by Channel/Source (utilizing composite index ix_orders_tenant_order_date)
+        # 9. Where the sales came from. Money counts only for delivered orders (the headline revenue), but a
+        # source whose parcels all came back stays on the list with zero
+        start_utc, end_utc = utc_bounds(start_date, end_date, utc_offset(money_cfg.timezone, end_date))
+        closed = closing_date_expr("delivery_date")
+        delivered = Order.status == OrderStatus.DELIVERED.value
         source_stmt = select(
             Order.source,
-            func.count(Order.id).label("count"),
-            func.coalesce(func.sum(Order.total_amount), Decimal("0.00")).label("revenue"),
+            func.sum(case((delivered, 1), else_=0)).label("order_count"),
+            func.sum(case((delivered, 0), else_=1)).label("returned_count"),
+            func.sum(case((delivered, money.revenue_expr()), else_=money.ZERO)).label("revenue"),
         ).where(
             and_(
                 Order.tenant_id == tenant_id,
-                Order.order_date >= start_dt,
-                Order.order_date <= end_dt,
+                Order.status.in_([OrderStatus.DELIVERED.value, OrderStatus.RETURNED.value]),
+                closed >= start_utc,
+                closed < end_utc,
             )
         ).group_by(Order.source)
-        source_res = await db.execute(source_stmt)
-        source_rows = source_res.all()
+        source_rows = (await db.execute(source_stmt)).all()
 
         tot_src_rev = sum((r.revenue for r in source_rows), Decimal("0.00"))
         revenue_by_source = [
             SourceRevenueItem(
                 source=r.source,
-                order_count=r.count,
+                order_count=r.order_count,
+                returned_count=r.returned_count,
                 total_revenue=r.revenue,
                 percentage=round(float(r.revenue / tot_src_rev) * 100.0, 1) if tot_src_rev > Decimal("0.00") else 0.0,
             )
-            for r in source_rows
+            for r in sorted(source_rows, key=lambda r: r.revenue, reverse=True)
         ]
 
         # 10. Daily Profit Trends
@@ -260,7 +263,10 @@ class AnalyticsService:
         daily_trends = [
             DailyProfitTrendPoint(
                 date=pt.report_date.isoformat() if hasattr(pt.report_date, "isoformat") else str(pt.report_date),
+                report_date=pt.report_date.isoformat(),
+                is_profitable=pt.is_profitable,
                 revenue=pt.delivered_revenue,
+                delivered_revenue=pt.delivered_revenue,
                 ad_spend=pt.ad_spend,
                 cogs=pt.cogs,
                 net_profit=pt.net_profit,
@@ -274,6 +280,11 @@ class AnalyticsService:
             delivered_revenue=pnl.delivered_revenue,
             net_profit=pnl.net_profit,
             net_margin_percent=pnl.net_margin_percent,
+            total_expenses=pnl.total_expenses,
+            product_cost=pnl.total_cogs,
+            courier_cost=pnl.courier_charges,
+            packaging_cost=pnl.packaging_handling_fees,
+            gateway_fees=pnl.payment_gateway_fees,
             total_ad_spend=pnl.ad_spend,
             meta_claimed_roas=avg_claimed_roas,
             real_delivered_roas=real_delivered_roas,
@@ -370,6 +381,7 @@ class AnalyticsService:
             revenue_by_source=revenue_by_source,
             daily_trends=daily_trends,
             integrations=integrations,
+            data_quality=pnl.data_quality,
         )
         await set_cache(cache_key, resp.model_dump(mode="json"), ttl_seconds=300)
         return resp
@@ -550,6 +562,9 @@ class AnalyticsService:
 
             # 3. Key Analytical Findings
             findings: List[str] = []
+            if overview.data_quality and not overview.data_quality.is_complete:
+                first = next(i for i in overview.data_quality.issues if i.severity != "info")
+                findings.append(f"⚠️ হিসাব এখনো অসম্পূর্ণ: {first.message}")
             # Finding 1: Logistics & Delivery
             if kpis.delivered_orders + kpis.returned_orders > 0:
                 findings.append(
@@ -573,10 +588,11 @@ class AnalyticsService:
                     )
 
             # Finding 3: Bleeding Campaigns
-            if overview.bleeding_campaigns:
+            losing = [c for c in overview.bleeding_campaigns if c.severity == "critical"]
+            if losing:
                 findings.append(
-                    f"সিস্টেম {len(overview.bleeding_campaigns)}টি ব্লিডিং ক্যাম্পেইন শনাক্ত করেছে যেখানে বাজেট অপচয় হচ্ছে "
-                    f"(যেমন: '{overview.bleeding_campaigns[0].campaign_name}')।"
+                    f"সিস্টেম {len(losing)}টি ব্লিডিং ক্যাম্পেইন শনাক্ত করেছে যেখানে বাজেট অপচয় হচ্ছে "
+                    f"(যেমন: '{losing[0].campaign_name}')।"
                 )
             else:
                 findings.append("চলমান মেটা ক্যাম্পেইনগুলোতে গুরুতর কোন ব্লিডিং বা বাজেট লিকেজ পাওয়া যায়নি।")
@@ -589,9 +605,9 @@ class AnalyticsService:
 
             # 4. Actionable Prioritized Recommendations
             action_items: List[str] = []
-            if overview.bleeding_campaigns:
+            if losing:
                 action_items.append(
-                    f"🚨 অবিলম্বে ব্লিডিং ক্যাম্পেইন '{overview.bleeding_campaigns[0].campaign_name}' পজ (Pause) করুন যাতে প্রতিদিনের বাজেট ড্রেন বন্ধ হয়।"
+                    f"🚨 অবিলম্বে ব্লিডিং ক্যাম্পেইন '{losing[0].campaign_name}' পজ (Pause) করুন যাতে প্রতিদিনের বাজেট ড্রেন বন্ধ হয়।"
                 )
             if kpis.return_rate >= 20.0:
                 action_items.append(

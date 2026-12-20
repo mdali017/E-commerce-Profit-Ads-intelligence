@@ -85,6 +85,13 @@ export function PnLSummaryHero({
               </span>
             </div>
 
+            {summary && (
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                বিক্রি {currency} {Number(summary.delivered_revenue).toLocaleString("en-IN", { minimumFractionDigits: 2 })} − মোট খরচ {currency}{" "}
+                {Number(summary.total_expenses).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              </p>
+            )}
+
             <p className="text-xs md:text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
               Calculated on delivered revenue after subtracting product purchase COGS, courier delivery &amp; return charges, packaging, ad spend, and prorated operating expenses.
             </p>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import {
   PnLSummary,
   PnLTimeSeriesPoint,
@@ -10,6 +10,7 @@ import {
 } from "@/types";
 import { financeApi, ExpenseCategoryItem } from "@/lib/finance";
 import { getSessionCache, setSessionCache } from "@/lib/swr";
+import { localDateString } from "@/lib/dates";
 import { PnLSummaryHero } from "@/components/pnl/PnLSummaryHero";
 import { PnLWaterfall } from "@/components/pnl/PnLWaterfall";
 import { PnLTrendChart } from "@/components/pnl/PnLTrendChart";
@@ -17,6 +18,7 @@ import { ExpenseModal } from "@/components/pnl/ExpenseModal";
 import { ExpenseTable } from "@/components/pnl/ExpenseTable";
 import { ProductPnLTable } from "@/components/pnl/ProductPnLTable";
 import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
+import { DataQualityNotice } from "@/components/shared/DataQualityNotice";
 import {
   TrendingUp,
   Download,
@@ -38,6 +40,15 @@ interface PnLCacheData {
   productPnl: ProductPnLItem[];
 }
 
+const EMPTY_PNL: PnLCacheData = {
+  summary: null,
+  trends: [],
+  breakeven: null,
+  expenses: [],
+  categories: [],
+  productPnl: [],
+};
+
 export default function PnLPage() {
   const [dateRange, setDateRange] = useState<"7d" | "30d" | "month" | "today">("7d");
   const [dateBasis, setDateBasis] = useState<"delivery_date" | "order_date">("delivery_date");
@@ -51,95 +62,92 @@ export default function PnLPage() {
   const [productPnl, setProductPnl] = useState<ProductPnLItem[]>([]);
 
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const latestViewRef = useRef("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [nextUpdateAt, setNextUpdateAt] = useState<Date | null>(null);
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
 
   // Calculate start & end date strings based on preset
   const getDateBounds = useCallback(() => {
-    const today = new Date();
-    const end = today.toISOString().split("T")[0];
-    let start = end;
-
-    if (dateRange === "7d") {
-      const d = new Date();
-      d.setDate(d.getDate() - 6);
-      start = d.toISOString().split("T")[0];
-    } else if (dateRange === "30d") {
-      const d = new Date();
-      d.setDate(d.getDate() - 29);
-      start = d.toISOString().split("T")[0];
-    } else if (dateRange === "month") {
-      const d = new Date(today.getFullYear(), today.getMonth(), 1);
-      start = d.toISOString().split("T")[0];
-    }
-
-    return { start, end };
+    const start = new Date();
+    if (dateRange === "7d") start.setDate(start.getDate() - 6);
+    else if (dateRange === "30d") start.setDate(start.getDate() - 29);
+    else if (dateRange === "month") start.setDate(1);
+    return { start: localDateString(start), end: localDateString() };
   }, [dateRange]);
 
-  const loadData = useCallback(async (silent = false) => {
-    if (!silent && !summary) setLoading(true);
+  const applyData = useCallback((next: PnLCacheData) => {
+    setSummary(next.summary);
+    setTrends(next.trends);
+    setBreakeven(next.breakeven);
+    setExpenses(next.expenses);
+    setCategories(next.categories);
+    setProductPnl(next.productPnl);
+  }, []);
+
+  const loadData = useCallback(async () => {
     const { start, end } = getDateBounds();
     const cacheKey = `profitpulse_pnl_${dateRange}_${dateBasis}`;
+    latestViewRef.current = cacheKey;
 
-    try {
-      const [sumRes, trendRes, beRes, expRes, catRes, prodRes] = await Promise.all([
-        financeApi.getPnLSummary(start, end, dateBasis),
-        financeApi.getPnLTimeseries(start, end),
-        financeApi.getBreakEvenAnalysis(start, end),
-        financeApi.getExpenses(start, end),
-        financeApi.getExpenseCategories(),
-        financeApi.getProductPnL(start, end),
-      ]);
+    // Each block loads on its own, so one failing request does not blank the whole page
+    const [sumRes, trendRes, beRes, expRes, catRes, prodRes] = await Promise.allSettled([
+      financeApi.getPnLSummary(start, end, dateBasis),
+      financeApi.getPnLTimeseries(start, end, dateBasis),
+      financeApi.getBreakEvenAnalysis(start, end, dateBasis),
+      financeApi.getExpenses(start, end),
+      financeApi.getExpenseCategories(),
+      financeApi.getProductPnL(start, end),
+    ]);
+    if (latestViewRef.current !== cacheKey) return; // The user has moved to another period
 
-      setSummary(sumRes);
-      setTrends(trendRes);
-      setBreakeven(beRes);
-      setExpenses(expRes);
-      setCategories(catRes);
-      setProductPnl(prodRes);
+    if (sumRes.status === "fulfilled") setSummary(sumRes.value);
+    if (trendRes.status === "fulfilled") setTrends(trendRes.value);
+    if (beRes.status === "fulfilled") setBreakeven(beRes.value);
+    if (expRes.status === "fulfilled") setExpenses(expRes.value);
+    if (catRes.status === "fulfilled") setCategories(catRes.value);
+    if (prodRes.status === "fulfilled") setProductPnl(prodRes.value);
+
+    const failure = [sumRes, trendRes, beRes, expRes, catRes, prodRes].find((r) => r.status === "rejected");
+    setError(
+      failure
+        ? `হিসাবের কিছু অংশ আনা যায়নি: ${failure.reason instanceof Error ? failure.reason.message : "সার্ভারের সমস্যা"}`
+        : null
+    );
+    if (
+      sumRes.status === "fulfilled" &&
+      trendRes.status === "fulfilled" &&
+      beRes.status === "fulfilled" &&
+      expRes.status === "fulfilled" &&
+      catRes.status === "fulfilled" &&
+      prodRes.status === "fulfilled"
+    ) {
       const now = new Date();
       setLastUpdatedAt(now);
       setNextUpdateAt(new Date(now.getTime() + PNL_AUTO_REFRESH_MS));
-
       setSessionCache<PnLCacheData>(cacheKey, {
-        summary: sumRes,
-        trends: trendRes,
-        breakeven: beRes,
-        expenses: expRes,
-        categories: catRes,
-        productPnl: prodRes,
+        summary: sumRes.value,
+        trends: trendRes.value,
+        breakeven: beRes.value,
+        expenses: expRes.value,
+        categories: catRes.value,
+        productPnl: prodRes.value,
       });
-    } catch (err) {
-      console.error("Failed to load P&L financial data:", err);
-    } finally {
-      setLoading(false);
     }
-  }, [dateBasis, dateRange, getDateBounds, summary]);
+    setLoading(false);
+  }, [dateBasis, dateRange, getDateBounds]);
 
   useEffect(() => {
-    // 1. Immediately hydrate from client session cache for 0ms instant render
-    const cacheKey = `profitpulse_pnl_${dateRange}_${dateBasis}`;
-    const cached = getSessionCache<PnLCacheData>(cacheKey);
-    if (cached) {
-      setSummary(cached.summary);
-      setTrends(cached.trends);
-      setBreakeven(cached.breakeven);
-      setExpenses(cached.expenses);
-      setCategories(cached.categories);
-      setProductPnl(cached.productPnl);
-      setLoading(false);
-    }
-    // 2. Silently revalidate fresh metrics in background
-    loadData(!!cached);
-  }, [dateRange, dateBasis]);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      loadData(true);
-    }, PNL_AUTO_REFRESH_MS);
+    // 1. Show the last known figures of this period at once. Figures of another period are never kept on screen
+    const cached = getSessionCache<PnLCacheData>(`profitpulse_pnl_${dateRange}_${dateBasis}`);
+    applyData(cached ?? EMPTY_PNL);
+    setLoading(!cached);
+    // 2. Revalidate, now and every minute
+    loadData();
+    const interval = setInterval(loadData, PNL_AUTO_REFRESH_MS);
     return () => clearInterval(interval);
-  }, [dateRange, dateBasis]);
+  }, [dateRange, dateBasis, loadData, applyData]);
 
   async function handleDeleteExpense(id: string) {
     if (!confirm("Are you sure you want to delete this operating expense?")) return;
@@ -246,12 +254,23 @@ export default function PnLPage() {
         </div>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-800 dark:text-rose-300"
+        >
+          {error}
+        </div>
+      )}
+
       {/* Hero Summary & Benchmarks */}
       <PnLSummaryHero
         summary={summary}
         breakeven={breakeven}
         currency={summary?.currency || "BDT"}
       />
+
+      <DataQualityNotice quality={summary?.data_quality} />
 
       {/* Navigation Tabs */}
       <div className="flex border-b border-slate-200 dark:border-slate-800 gap-6 text-sm font-semibold">
@@ -304,6 +323,7 @@ export default function PnLPage() {
           <div className="lg:col-span-5">
             <PnLTrendChart
               points={trends}
+              loading={loading}
               currency={summary?.currency || "BDT"}
             />
           </div>

@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import List
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -23,6 +23,8 @@ from app.modules.workspaces.schemas import (
     WorkspaceIntegrationsResponse,
     IntegrationDisconnectResponse,
 )
+from app.core.redis import invalidate_money_caches
+from app.modules.ads.models import MetaAdAccount, MetaDailyInsight
 from app.modules.auth.models import User
 
 
@@ -99,7 +101,35 @@ class WorkspaceService:
                 )
             tenant.date_basis = update_in.date_basis
 
+        old_usd_rate = tenant.usd_rate
+        for field in ("usd_rate", "default_delivery_fee", "default_return_fee"):
+            if field in update_in.model_fields_set:
+                setattr(tenant, field, getattr(update_in, field))
+
+        if tenant.usd_rate != old_usd_rate or update_in.apply_usd_rate_to_past:
+            # A new rate counts from now on: ad spend already stored keeps the rate it had, unless
+            # the owner asks to re-price it. (Before the first rate was set there is nothing to keep.)
+            reprice = update_in.apply_usd_rate_to_past and tenant.usd_rate
+            rate = tenant.usd_rate if reprice else old_usd_rate
+            if rate:
+                usd_accounts = select(MetaAdAccount.id).where(
+                    MetaAdAccount.tenant_id == tenant_id, func.upper(MetaAdAccount.currency) == "USD"
+                )
+                conditions = [
+                    MetaDailyInsight.tenant_id == tenant_id,
+                    MetaDailyInsight.ad_account_id.in_(usd_accounts),
+                ]
+                if not reprice:
+                    conditions.append(MetaDailyInsight.fx_rate.is_(None))
+                await db.execute(
+                    update(MetaDailyInsight)
+                    .where(*conditions)
+                    .values(fx_rate=rate)
+                    .execution_options(synchronize_session=False)
+                )
+
         await db.commit()
+        await invalidate_money_caches(tenant_id)
         await db.refresh(tenant)
         return tenant
 

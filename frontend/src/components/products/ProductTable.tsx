@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { ReactNode, useState } from "react";
 import { Product } from "@/types";
 import {
   Search,
@@ -31,6 +31,8 @@ interface ProductTableProps {
   onOpenEditModal: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
   onInlineUpdateCost?: (productId: string, newCost: number) => Promise<void>;
+  /** Pager shown under the rows */
+  footer?: ReactNode;
 }
 
 export function ProductTable({
@@ -47,6 +49,7 @@ export function ProductTable({
   onOpenEditModal,
   onDeleteProduct,
   onInlineUpdateCost,
+  footer,
 }: ProductTableProps) {
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [inlineCostVal, setInlineCostVal] = useState<string>("");
@@ -130,6 +133,16 @@ export function ProductTable({
               <AlertTriangle className="w-3 h-3" />
               Missing Cost
             </button>
+            <button
+              onClick={() => onCostFilterChange("no_profit")}
+              className={`px-3 py-1 rounded-lg font-medium transition-colors ${
+                costFilter === "no_profit"
+                  ? "bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 shadow-xs"
+                  : "text-amber-700 dark:text-amber-400 hover:text-amber-800"
+              }`}
+            >
+              লাভ নেই
+            </button>
           </div>
 
           {/* Category Dropdown */}
@@ -188,8 +201,8 @@ export function ProductTable({
               </tr>
             ) : (
               products.map((product) => {
-                const hasCost = product.cost_price !== null && product.cost_price !== undefined;
-                const costVal = hasCost ? Number(product.cost_price) : 0;
+                const costVal = Number(product.cost_price ?? 0);
+                const hasCost = costVal > 0; // A cost of 0 counts as missing, as it does on the cards
                 const margin = product.margin_percentage !== null && product.margin_percentage !== undefined ? Number(product.margin_percentage) : null;
                 const profit = product.unit_gross_profit !== null && product.unit_gross_profit !== undefined ? Number(product.unit_gross_profit) : null;
 
@@ -316,6 +329,15 @@ export function ProductTable({
                               +৳{(Number(product.packaging_cost) + Number(product.handling_cost)).toFixed(2)} pkg
                             </span>
                           )}
+                          {profit !== null && profit <= 0 && Number(product.regular_price) > 0 && (
+                            <span
+                              title="কেনা দাম আর প্যাকেজিং মিলে বিক্রির দামের সমান বা বেশি, তাই বিক্রি হলেও লাভ হবে না"
+                              className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                            >
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              দাম যাচাই করুন
+                            </span>
+                          )}
                         </button>
                       ) : (
                         <button
@@ -402,6 +424,7 @@ export function ProductTable({
           </tbody>
         </table>
       </div>
+      {products.length > 0 && footer}
     </div>
   );
 }

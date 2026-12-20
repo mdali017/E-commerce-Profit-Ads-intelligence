@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { CourierShipment, ShipmentStatus } from "@/types";
+import { TablePager } from "@/components/shared/TablePager";
 import {
   Phone,
   Eye,
@@ -12,8 +13,6 @@ import {
   Check,
   Send,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
 } from "lucide-react";
 
@@ -30,20 +29,6 @@ interface ShipmentTableProps {
   onViewShipment: (shipment: CourierShipment) => void;
   onSyncShipment?: (shipmentId: string) => Promise<void>;
   connectedProviders?: string[];
-}
-
-function buildPageRange(current: number, total: number): (number | "ellipsis")[] {
-  if (total <= 7) {
-    return Array.from({ length: total }, (_, i) => i + 1);
-  }
-  const pages: (number | "ellipsis")[] = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) pages.push("ellipsis");
-  for (let p = start; p <= end; p++) pages.push(p);
-  if (end < total - 1) pages.push("ellipsis");
-  pages.push(total);
-  return pages;
 }
 
 export function ShipmentTable({
@@ -189,10 +174,6 @@ export function ShipmentTable({
     );
   }
 
-  const startItem = (page - 1) * pageSize + 1;
-  const endItem = Math.min(startItem + shipments.length - 1, Math.max(total, startItem + shipments.length - 1));
-  const pageItems = buildPageRange(page, Math.max(1, totalPages));
-
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs relative">
       {/* Subtle Top Progress Loader on Page / Filter Fetch */}
@@ -323,11 +304,17 @@ export function ShipmentTable({
                   {/* Delivery Fee */}
                   <td className="px-4 py-3.5 text-right text-slate-600 dark:text-slate-300">
                     <div>৳{Number(s.delivery_fee).toFixed(0)}</div>
-                    {Number(s.cod_fee) > 0 && (
-                      <div className="text-[10px] text-slate-400">
-                        +৳{Number(s.cod_fee).toFixed(0)} COD
-                      </div>
-                    )}
+                    {s.status === "returned"
+                      ? Number(s.return_fee) > 0 && (
+                          <div className="text-[10px] text-slate-400">
+                            +৳{Number(s.return_fee).toFixed(0)} ফেরত
+                          </div>
+                        )
+                      : Number(s.cod_fee) > 0 && (
+                          <div className="text-[10px] text-slate-400">
+                            +৳{Number(s.cod_fee).toFixed(0)} COD
+                          </div>
+                        )}
                   </td>
 
                   {/* Settlement */}
@@ -396,83 +383,19 @@ export function ShipmentTable({
         </table>
       </div>
 
-      {/* Pagination Footer */}
       {onPageChange && (
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3 text-slate-500 dark:text-slate-400">
-            <span>
-              Showing{" "}
-              <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                {startItem}–{endItem}
-              </span>{" "}
-              of{" "}
-              <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                {total.toLocaleString()}
-              </span>{" "}
-              parcels
-            </span>
-
-            {onPageSizeChange && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px]">Rows:</span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => onPageSizeChange(Number(e.target.value))}
-                  className="text-xs px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden"
-                >
-                  <option value={15}>15</option>
-                  <option value={25}>25</option>
-                  <option value={50}>50</option>
-                  <option value={100}>100</option>
-                </select>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              disabled={page <= 1 || fetching}
-              onClick={() => onPageChange(page - 1)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 font-semibold"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              Prev
-            </button>
-
-            {pageItems.map((item, i) =>
-              item === "ellipsis" ? (
-                <span key={`el-${i}`} className="px-2 text-slate-400 select-none">
-                  ...
-                </span>
-              ) : (
-                <button
-                  key={item}
-                  type="button"
-                  disabled={fetching}
-                  onClick={() => onPageChange(item)}
-                  className={`min-w-[30px] h-[30px] px-2 rounded-lg text-xs font-bold tabular-nums transition-colors ${
-                    item === page
-                      ? "bg-indigo-600 text-white shadow-xs"
-                      : "border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
-                  }`}
-                >
-                  {item}
-                </button>
-              )
-            )}
-
-            <button
-              type="button"
-              disabled={page >= totalPages || fetching}
-              onClick={() => onPageChange(page + 1)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 font-semibold"
-            >
-              Next
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        <TablePager
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          itemCount={shipments.length}
+          noun="parcels"
+          pageSizes={[15, 25, 50, 100]}
+          fetching={fetching}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
       )}
     </div>
   );

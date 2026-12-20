@@ -1,6 +1,6 @@
 import uuid
 from enum import Enum
-from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum, DateTime, Text, JSON
+from sqlalchemy import Column, String, ForeignKey, Enum as SQLEnum, DateTime, Text, JSON, Numeric
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 from app.common.models import TimestampMixin
@@ -72,6 +72,11 @@ class Tenant(Base, TimestampMixin):
     currency = Column(String(10), default="BDT", nullable=False)
     timezone = Column(String(50), default="Asia/Dhaka", nullable=False)
     date_basis = Column(String(20), default="order_date", nullable=False)  # order_date or delivery_date
+
+    # Profit assumptions set by the owner. NULL = not set yet (the dashboard then says the figure is an estimate)
+    usd_rate = Column(Numeric(12, 4), nullable=True)               # 1 USD = ? workspace currency
+    default_delivery_fee = Column(Numeric(10, 2), nullable=True)   # Used when the courier charge is unknown
+    default_return_fee = Column(Numeric(10, 2), nullable=True)     # Extra charge per returned parcel
 
     # Platform Governance & Plan Tier
     status = Column(String(30), default=TenantStatus.ACTIVE.value, nullable=False, index=True)

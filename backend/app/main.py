@@ -9,8 +9,10 @@ from app.core.config import settings
 from app.core.database import engine, Base, get_db
 from app.core.http import close_http_client
 from app.core.redis import ping_redis
+from app.modules.ads.tasks import ads_background_sync_loop
 from app.modules.couriers.migrations import ensure_courier_schema
 from app.modules.couriers.tasks import courier_background_sync_loop
+from app.modules.finance.migrations import ensure_finance_schema
 from app.modules.orders.migrations import ensure_orders_schema
 from app.modules.superadmin.migrations import ensure_superadmin_schema
 
@@ -50,15 +52,21 @@ async def lifespan(app: FastAPI):
     await ensure_courier_schema(engine)
     await ensure_superadmin_schema(engine)
     await ensure_orders_schema(engine)
+    await ensure_finance_schema(engine)
 
-    # Start periodic eCourier polling & Pathao token refresh loop
-    sync_task = asyncio.create_task(courier_background_sync_loop())
+    # Start periodic courier polling, Pathao token refresh & Meta ad spend refresh
+    sync_tasks = [
+        asyncio.create_task(courier_background_sync_loop()),
+        asyncio.create_task(ads_background_sync_loop()),
+    ]
     try:
         yield
     finally:
-        sync_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await sync_task
+        for task in sync_tasks:
+            task.cancel()
+        for task in sync_tasks:
+            with suppress(asyncio.CancelledError):
+                await task
         # Shutdown
         await close_http_client()
         await engine.dispose()

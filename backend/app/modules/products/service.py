@@ -76,6 +76,14 @@ def _extract_wc_cogs(meta_data: Any) -> Optional[Decimal]:
     return None
 
 
+def _no_profit_condition():
+    """Nothing is left of the selling price, which usually means the cost was typed in wrong."""
+    unit_cost = (
+        Product.cost_price + func.coalesce(Product.packaging_cost, 0) + func.coalesce(Product.handling_cost, 0)
+    )
+    return and_(Product.cost_price > 0, Product.regular_price > 0, unit_cost >= Product.regular_price)
+
+
 class ProductService:
     @staticmethod
     async def _invalidate_product_caches(tenant_id: str) -> None:
@@ -229,6 +237,7 @@ class ProductService:
         is_active: Optional[bool] = None,
         skip: int = 0,
         limit: int = 50,
+        no_profit: bool = False,
     ) -> Tuple[List[Product], int]:
         query = select(Product).where(Product.tenant_id == tenant_id)
 
@@ -252,6 +261,9 @@ class ProductService:
         elif has_cost is False:
             query = query.where(or_(Product.cost_price.is_(None), Product.cost_price == 0))
 
+        if no_profit:
+            query = query.where(_no_profit_condition())
+
         # Count total
         count_query = select(func.count()).select_from(query.subquery())
         total_res = await db.execute(count_query)
@@ -259,7 +271,8 @@ class ProductService:
 
         # Fetch paginated items
         result = await db.execute(
-            query.order_by(Product.name.asc()).offset(skip).limit(limit)
+            # The id settles ties, so products of the same name never repeat or go missing between pages
+            query.order_by(Product.name.asc(), Product.id.asc()).offset(skip).limit(limit)
         )
         products = list(result.scalars().all())
 
@@ -319,6 +332,35 @@ class ProductService:
         )
 
         return products, total
+
+    @staticmethod
+    async def list_products_paginated(
+        db: AsyncSession, tenant_id: str, page: int = 1, page_size: int = 50, **filters: Any
+    ) -> dict:
+        """One page of products, plus how many match in total and all categories for the filter."""
+        items, total = await ProductService.list_products(
+            db, tenant_id, skip=(page - 1) * page_size, limit=page_size, **filters
+        )
+        total_pages = max(1, -(-total // page_size))
+        if page > total_pages:  # The last page may have emptied since it was opened
+            page = total_pages
+            items, total = await ProductService.list_products(
+                db, tenant_id, skip=(page - 1) * page_size, limit=page_size, **filters
+            )
+        categories = await db.execute(
+            select(Product.category)
+            .where(Product.tenant_id == tenant_id, Product.category.isnot(None), Product.category != "")
+            .distinct()
+            .order_by(Product.category)
+        )
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "categories": list(categories.scalars().all()),
+        }
 
     @staticmethod
     async def update_product(
@@ -552,6 +594,10 @@ class ProductService:
         )
         products_with_cost = with_cost_res.scalar() or 0
 
+        no_profit_res = await db.execute(
+            select(func.count(Product.id)).where(Product.tenant_id == tenant_id, _no_profit_condition())
+        )
+
         # 3. Variants stats
         total_v_res = await db.execute(
             select(func.count(ProductVariant.id)).where(
@@ -581,6 +627,7 @@ class ProductService:
             products_with_cost=products_with_cost,
             products_missing_cost=products_missing_cost,
             cost_coverage_percentage=coverage_pct,
+            products_without_profit=no_profit_res.scalar() or 0,
             total_variants=total_variants,
             variants_with_cost=variants_with_cost,
         )

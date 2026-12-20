@@ -15,6 +15,7 @@ export function BleedingCampaignsBanner({
   currency = "৳",
 }: BleedingCampaignsBannerProps) {
   if (campaigns.length === 0) return null;
+  const isDraining = campaigns.some((c) => c.severity === "critical");
 
   return (
     <div className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-5 space-y-4">
@@ -25,13 +26,17 @@ export function BleedingCampaignsBanner({
           </div>
           <div>
             <h3 className="text-sm font-bold text-rose-900 dark:text-rose-200 flex items-center space-x-2">
-              <span>Bleeding Ad Campaigns Detected ({campaigns.length})</span>
-              <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-rose-200 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200">
-                Budget Drain
-              </span>
+              <span>{isDraining ? "Bleeding Ad Campaigns Detected" : "যে ক্যাম্পেইনগুলো যাচাই করা দরকার"} ({campaigns.length})</span>
+              {isDraining && (
+                <span className="text-[10px] font-bold px-2 py-0.2 rounded-full bg-rose-200 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200">
+                  Budget Drain
+                </span>
+              )}
             </h3>
             <p className="text-xs text-rose-700/80 dark:text-rose-400 mt-0.5">
-              These campaigns have high ad spend with zero deliveries or high return rates, causing net loss.
+              {isDraining
+                ? "These campaigns have high ad spend with zero deliveries or high return rates, causing net loss."
+                : "খরচ হয়েছে, কিন্তু এদের নামে যথেষ্ট ডেলিভারি নেই। বন্ধ করার আগে নিচের কারণ দেখুন।"}
             </p>
           </div>
         </div>

@@ -145,7 +145,8 @@ export default function CourierAnalyticsPage() {
           </div>
           <p className="text-xs text-slate-400 mt-1">
             Del: ৳{Number(cost?.total_delivery_fees || 0).toLocaleString()} • COD: ৳
-            {Number(cost?.total_cod_fees || 0).toLocaleString()}
+            {Number(cost?.total_cod_fees || 0).toLocaleString()} • Return: ৳
+            {Number(cost?.total_return_fees || 0).toLocaleString()}
           </p>
         </div>
       </div>

@@ -85,6 +85,25 @@ class CampaignPerformanceItem(BaseModel):
     roas_inflation_percent: float  # Gap between Meta claim and actual delivery
 
 
+class UnattributedOrderItem(BaseModel):
+    id: str
+    order_number: str
+    customer_name: str
+    customer_phone: str
+    source: str
+    status: str
+    amount: Decimal
+    order_date: datetime
+
+
+class UnattributedOrdersResponse(BaseModel):
+    total_orders: int
+    count: int
+    delivered_count: int
+    delivered_revenue: Decimal
+    orders: List[UnattributedOrderItem] = []
+
+
 class AdsKPIStats(BaseModel):
     total_spend: Decimal
     total_impressions: int

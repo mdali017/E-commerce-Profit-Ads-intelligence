@@ -145,7 +145,11 @@ class WooCommerceConnector:
             item_name = item.get("name") or "Unnamed Product"
             item_sku = item.get("sku") or None
             qty = max(1, int(item.get("quantity") or 1))
-            price = Decimal(str(item.get("price") or item.get("total") or "0.00"))
+            # WooCommerce's "price" already has the coupon taken off; "subtotal" is before it
+            if item.get("subtotal") not in (None, ""):
+                price = (Decimal(str(item["subtotal"])) / qty).quantize(Decimal("0.01"))
+            else:
+                price = Decimal(str(item.get("price") or item.get("total") or "0.00"))
 
             items_create.append(
                 OrderItemCreate(
@@ -165,6 +169,21 @@ class WooCommerceConnector:
                     unit_price=Decimal(str(payload.get("total") or "0.00")),
                 )
             )
+
+        # The store's own total is what the customer pays, so make our figures add up to it exactly:
+        # tax and extra fees go into the delivery charge, anything left over is discount.
+        if payload.get("total") not in (None, "") and line_items_data:
+            goods = sum((i.unit_price * i.quantity for i in items_create), Decimal("0.00"))
+            gap = Decimal(str(payload["total"])) - (goods - discount_total + shipping_total)
+            if gap > 0 and discount_total > 0 and not any(i.get("subtotal") for i in line_items_data):
+                # Prices were after the coupon, so the coupon must not be taken off twice
+                used = min(gap, discount_total)
+                discount_total -= used
+                gap -= used
+            if gap > 0:
+                shipping_total += gap
+            else:
+                discount_total -= gap
 
         # Payment mapping
         payment_method, payment_status = cls.map_woocommerce_payment(

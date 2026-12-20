@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { ReactNode, useState } from "react";
 import { Order, OrderStatus } from "@/types";
+import { orderProfit } from "@/lib/orderProfit";
 import {
   Phone,
   Search,
@@ -15,6 +16,7 @@ import {
   Clock,
   Truck,
   TrendingUp,
+  AlertTriangle,
 } from "lucide-react";
 
 interface OrderTableProps {
@@ -29,6 +31,8 @@ interface OrderTableProps {
   selectedOrderIds?: string[];
   onToggleSelectOrder?: (orderId: string) => void;
   onToggleSelectAll?: () => void;
+  /** Pager shown under the rows */
+  footer?: ReactNode;
 }
 
 export function OrderTable({
@@ -43,6 +47,7 @@ export function OrderTable({
   selectedOrderIds = [],
   onToggleSelectOrder,
   onToggleSelectAll,
+  footer,
 }: OrderTableProps) {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const selectableOrders = orders.filter((o) => o.status === "confirmed");
@@ -179,6 +184,7 @@ export function OrderTable({
             {orders.map((order) => {
               const isActioning = actionLoadingId === order.id;
               const isChecked = selectedOrderIds.includes(order.id);
+              const profit = orderProfit(order);
 
               return (
                 <tr
@@ -217,7 +223,7 @@ export function OrderTable({
                           order.source
                         )}`}
                       >
-                        {order.source.toUpperCase()}
+                        {order.source.replace("_", " ").toUpperCase()}
                       </span>
                       <span className="text-[10px] text-slate-400">
                         {new Date(order.created_at).toLocaleDateString([], {
@@ -226,6 +232,15 @@ export function OrderTable({
                         })}
                       </span>
                     </div>
+                    {order.possible_duplicate_of && (
+                      <div
+                        title="একই নম্বর থেকে ৩ দিনের মধ্যে আরেকটি অর্ডার আছে"
+                        className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                      >
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        {order.possible_duplicate_of} এর ডুপ্লিকেট হতে পারে
+                      </div>
+                    )}
                   </td>
 
                   {/* Customer Details */}
@@ -258,17 +273,46 @@ export function OrderTable({
                   {/* Total Payable */}
                   <td className="px-4 py-3.5 text-right font-extrabold text-slate-900 dark:text-white">
                     ৳{Number(order.total_amount).toFixed(0)}
+                    {order.is_partial_delivery && order.realized_amount != null && (
+                      <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        আদায় ৳{Number(order.realized_amount).toFixed(0)}
+                      </div>
+                    )}
                   </td>
 
                   {/* Gross Profit */}
                   <td className="px-4 py-3.5 text-right">
-                    <div className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center justify-end gap-1">
-                      <TrendingUp className="w-3 h-3" />
-                      ৳{Number(order.gross_profit).toFixed(0)}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      COGS: ৳{Number(order.total_cogs).toFixed(0)}
-                    </div>
+                    {profit === null ? (
+                      <span
+                        className="text-slate-400"
+                        title={
+                          order.is_partial_delivery
+                            ? "গ্রাহক কোন পণ্য রেখেছেন জানালে লাভ দেখা যাবে"
+                            : "বিক্রি হয়নি, তাই লাভ নেই"
+                        }
+                      >
+                        —
+                      </span>
+                    ) : (
+                      <>
+                        <div className="font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center justify-end gap-1">
+                          <TrendingUp className="w-3 h-3" />
+                          ৳{profit.toFixed(0)}
+                        </div>
+                        {Number(order.total_cogs) > 0 ? (
+                          <div className="text-[10px] text-slate-400">
+                            COGS: ৳
+                            {Number(
+                              order.is_partial_delivery ? order.realized_cogs : order.total_cogs
+                            ).toFixed(0)}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                            কেনা দাম নেই
+                          </div>
+                        )}
+                      </>
+                    )}
                   </td>
 
                   {/* Payment */}
@@ -296,6 +340,9 @@ export function OrderTable({
                     >
                       {order.status.toUpperCase()}
                     </span>
+                    {order.is_partial_delivery && (
+                      <div className="mt-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">আংশিক</div>
+                    )}
                   </td>
 
                   {/* Quick Actions */}
@@ -391,6 +438,7 @@ export function OrderTable({
           </tbody>
         </table>
       </div>
+      {footer}
     </div>
   );
 }

@@ -20,6 +20,7 @@ from app.modules.products.schemas import (
     ProductVariantResponse,
     ProductCostUpdate,
     CostCoverageStats,
+    PaginatedProductsResponse,
     BulkCostUploadRequest,
     BulkCostUploadResult,
     WooCommerceProductSyncRequest,
@@ -85,6 +86,34 @@ async def list_products(
         limit=limit,
     )
     return products
+
+
+@router.get(
+    "/paginated",
+    response_model=PaginatedProductsResponse,
+    summary="List Products (Paginated)",
+)
+async def list_products_paginated(
+    search: Optional[str] = Query(None, description="Search by product name or SKU"),
+    category: Optional[str] = Query(None, description="Filter by category"),
+    has_cost: Optional[bool] = Query(None, description="Products with cost (true) or missing cost (false)"),
+    no_profit: bool = Query(False, description="Only products whose cost reaches or exceeds the selling price"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=5, le=100),
+    context: TenantContext = Depends(get_tenant_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """One page of products with the total count and every category of the workspace."""
+    return await ProductService.list_products_paginated(
+        db,
+        context.tenant_id,
+        search=search,
+        category=category,
+        has_cost=has_cost,
+        no_profit=no_profit,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get(

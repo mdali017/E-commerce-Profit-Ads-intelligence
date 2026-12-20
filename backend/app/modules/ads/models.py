@@ -38,6 +38,7 @@ class MetaAdAccount(Base):
     is_active = Column(Boolean, default=True, nullable=False)
     is_primary = Column(Boolean, default=True, nullable=False)
     last_synced_at = Column(DateTime, nullable=True)
+    last_sync_error = Column(Text, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -95,7 +96,8 @@ class MetaDailyInsight(Base):
     report_date = Column(Date, nullable=False, index=True)  # Normalized to Asia/Dhaka date
 
     # Performance Metrics
-    spend = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)
+    spend = Column(Numeric(12, 2), default=Decimal("0.00"), nullable=False)  # In the ad account's own currency
+    fx_rate = Column(Numeric(12, 4), nullable=True)  # Rate locked at sync time; NULL = use the workspace's current rate
     impressions = Column(Integer, default=0, nullable=False)
     clicks = Column(Integer, default=0, nullable=False)
     cpc = Column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)

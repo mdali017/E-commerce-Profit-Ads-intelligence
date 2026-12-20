@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { CourierKPIStats } from "@/types";
 import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
+import { outcomeRate } from "@/lib/rates";
 import {
   Truck,
   DollarSign,
@@ -104,7 +105,7 @@ export function CourierStats({
           ) : (
             <>
               <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                {stats.delivery_success_rate}%
+                {outcomeRate(stats.delivery_success_rate, stats.delivered_count, stats.returned_count)}
               </span>
               <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                 {stats.delivered_count} delivered
@@ -114,7 +115,7 @@ export function CourierStats({
         </div>
         <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between">
           <span className="flex items-center gap-1">
-            Return: {isBusy ? <MetricValueLoader width="w-14" height="h-3" /> : `${stats.return_rate}% (${stats.returned_count})`}
+            Return: {isBusy ? <MetricValueLoader width="w-14" height="h-3" /> : `${outcomeRate(stats.return_rate, stats.delivered_count, stats.returned_count)} (${stats.returned_count})`}
           </span>
           {!isBusy && stats.avg_delivery_hours !== null && stats.avg_delivery_hours !== undefined && (
             <span className="flex items-center gap-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
@@ -152,7 +153,10 @@ export function CourierStats({
             </>
           )}
         </div>
-        <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+        <div
+          title="ডেলিভারি হওয়া আর ফেরত আসা পার্সেলের চার্জ, P&L-এর মতোই। কুরিয়ার চার্জ না জানালে সেটিংসের অঙ্ক ধরা হয়। পথে থাকা পার্সেল শেষ হলে যোগ হবে।"
+          className="mt-2 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1"
+        >
           <span>Courier Charges:</span>
           {isBusy ? <MetricValueLoader width="w-14" height="h-3" /> : <span>{formatCurrency(stats.total_courier_charges)}</span>}
         </div>

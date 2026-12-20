@@ -37,16 +37,14 @@ async def run_meta_insights_job(job_id: str, tenant_id: str):
     await job_manager.update_job(job_id, status=TaskStatus.RUNNING, progress=10)
     try:
         async with AsyncSessionLocal() as db:
-            acc = await AdsService.get_primary_account(db, tenant_id)
-            if acc:
-                await AdsService.sync_campaigns(db, tenant_id, acc)
-                await job_manager.update_job(job_id, progress=50)
-            synced = await AdsService.sync_daily_insights(db, tenant_id=tenant_id, account=acc)
+            synced, errors = await AdsService.sync_all_accounts(db, tenant_id)
+            if errors and not synced:
+                raise RuntimeError("; ".join(errors))
             await job_manager.update_job(
                 job_id,
                 status=TaskStatus.COMPLETED,
                 progress=100,
-                result={"synced_records": len(synced), "status": "success"},
+                result={"synced_records": synced, "status": "partial" if errors else "success", "errors": errors},
             )
     except Exception as e:
         await job_manager.update_job(job_id, status=TaskStatus.FAILED, error=str(e))

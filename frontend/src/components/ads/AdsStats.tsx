@@ -2,6 +2,7 @@
 
 import { AdsKPIStats } from "@/types";
 import { MetricValueLoader } from "@/components/shared/MetricValueLoader";
+import { outcomeRate } from "@/lib/rates";
 import {
   DollarSign,
   TrendingUp,
@@ -34,6 +35,25 @@ export function AdsStats({ stats }: AdsStatsProps) {
     isInflated && stats
       ? (((stats.meta_claimed_roas - stats.actual_delivered_roas) / stats.actual_delivered_roas) * 100).toFixed(0)
       : 0;
+
+  const poas =
+    !stats || Number(stats.total_spend) <= 0
+      ? {
+          label: "খরচ নেই",
+          value: "text-slate-500 dark:text-slate-400",
+          badge: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
+        }
+      : stats.blended_poas >= 1.0
+      ? {
+          label: "Profitable",
+          value: "text-emerald-600 dark:text-emerald-400",
+          badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300",
+        }
+      : {
+          label: "Losing Money",
+          value: "text-rose-600 dark:text-rose-400",
+          badge: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300",
+        };
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -134,11 +154,9 @@ export function AdsStats({ stats }: AdsStatsProps) {
             </>
           ) : (
             <>
-              <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-                {stats.blended_poas}x
-              </span>
-              <span className="text-xs px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold">
-                {stats.blended_poas >= 1.0 ? "Profitable" : "Losing Money"}
+              <span className={`text-2xl font-black ${poas.value}`}>{stats.blended_poas}x</span>
+              <span className={`text-xs px-2 py-0.5 rounded-md font-semibold ${poas.badge}`}>
+                {poas.label}
               </span>
             </>
           )}
@@ -180,7 +198,10 @@ export function AdsStats({ stats }: AdsStatsProps) {
           {isBusy ? (
             <MetricValueLoader width="w-20" height="h-3" />
           ) : (
-            <span>{stats.delivery_rate_percent}% ({stats.returned_orders} returned)</span>
+            <span>
+              {outcomeRate(stats.delivery_rate_percent, stats.delivered_orders, stats.returned_orders)} (
+              {stats.returned_orders} returned)
+            </span>
           )}
         </div>
       </div>

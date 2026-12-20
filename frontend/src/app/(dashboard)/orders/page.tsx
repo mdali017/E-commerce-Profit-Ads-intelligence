@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   Order,
   OrderDetail,
@@ -19,6 +19,7 @@ import { OrderDetailDrawer } from "@/components/orders/OrderDetailDrawer";
 import { WooCommerceSettingsModal } from "@/components/orders/WooCommerceSettingsModal";
 import { DispatchOrderModal } from "@/components/couriers/DispatchOrderModal";
 import { AutoSyncTimestamp } from "@/components/shared/AutoSyncTimestamp";
+import { TablePager } from "@/components/shared/TablePager";
 import {
   Plus,
   RefreshCw,
@@ -44,6 +45,14 @@ const STATUS_TABS = [
 ];
 
 const ORDERS_AUTO_REFRESH_MS = 10000;
+const DEFAULT_PAGE_SIZE = 50;
+
+interface OrdersCacheData {
+  orders: Order[];
+  kpis: OrderKPIStats;
+  total: number;
+  totalPages: number;
+}
 
 export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
@@ -60,6 +69,14 @@ export default function OrdersPage() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
 
+  // Pagination state. `shownPage` is the page whose rows are on screen, `page` the one asked for.
+  const [page, setPage] = useState(1);
+  const [shownPage, setShownPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const currentViewRef = useRef("");
+
   // Modals & Drawers state
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [isWooModalOpen, setIsWooModalOpen] = useState(false);
@@ -73,38 +90,65 @@ export default function OrdersPage() {
   const [dispatchOrders, setDispatchOrders] = useState<Order[]>([]);
   const [isDispatchModalOpen, setIsDispatchModalOpen] = useState(false);
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [manualFormKey, setManualFormKey] = useState(0);
+
+  // Ticked orders belong to the page they were ticked on, so they do not follow to another one
+  const goToPage = (nextPage: number) => {
+    setPage(nextPage);
+    setSelectedOrderIds([]);
+  };
+  const showStatus = (status: string) => {
+    setSelectedStatus(status);
+    goToPage(1);
+  };
 
   // Debounce search input to eliminate typing lag
   useEffect(() => {
+    if (search === debouncedSearch) return;
     const timer = setTimeout(() => {
       setDebouncedSearch(search);
+      setPage(1);
+      setSelectedOrderIds([]);
     }, 250);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, debouncedSearch]);
 
   // Load Data with Silent Background Revalidation
+  const view = JSON.stringify([selectedStatus, sourceFilter, debouncedSearch, page, pageSize]);
   const loadData = useCallback(async (silent = false) => {
     if (!silent && orders.length === 0) setLoading(true);
     setIsRefreshing(true);
     setError(null);
     const cacheKey = `profitpulse_orders_${selectedStatus}_${sourceFilter}`;
     try {
-      const [ordersData, kpisData] = await Promise.all([
-        ordersApi.getOrders({
+      const [pageData, kpisData] = await Promise.all([
+        ordersApi.getOrdersPage({
           status: selectedStatus !== "all" ? selectedStatus : undefined,
           source: sourceFilter !== "all" ? sourceFilter : undefined,
           search: debouncedSearch.trim() || undefined,
+          page,
+          page_size: pageSize,
         }),
         ordersApi.getOrderKPIs(),
       ]);
+      if (currentViewRef.current !== view) return; // The user has moved on to other filters or another page
 
-      setOrders(ordersData);
+      setOrders(pageData.items);
+      setTotal(pageData.total);
+      setTotalPages(pageData.total_pages);
+      setPage(pageData.page);
+      setShownPage(pageData.page);
       setKpis(kpisData);
       const now = new Date();
       setLastUpdatedAt(now);
       setNextUpdateAt(new Date(now.getTime() + ORDERS_AUTO_REFRESH_MS));
-      if (!debouncedSearch) {
-        setSessionCache(cacheKey, { orders: ordersData, kpis: kpisData });
+      if (!debouncedSearch && page === 1 && pageSize === DEFAULT_PAGE_SIZE) {
+        setSessionCache<OrdersCacheData>(cacheKey, {
+          orders: pageData.items,
+          kpis: kpisData,
+          total: pageData.total,
+          totalPages: pageData.total_pages,
+        });
       }
     } catch (err: any) {
       console.error("Failed to load orders:", err);
@@ -116,20 +160,24 @@ export default function OrdersPage() {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [selectedStatus, sourceFilter, debouncedSearch, orders.length]);
+  }, [selectedStatus, sourceFilter, debouncedSearch, page, pageSize, view, orders.length]);
 
   // Initial and reactive load with instant SWR hydration
   useEffect(() => {
+    currentViewRef.current = view;
     const cacheKey = `profitpulse_orders_${selectedStatus}_${sourceFilter}`;
-    const cached = getSessionCache<{ orders: Order[]; kpis: OrderKPIStats }>(cacheKey);
-    if (cached && !debouncedSearch) {
+    const cached = getSessionCache<OrdersCacheData>(cacheKey);
+    if (cached?.total !== undefined && !debouncedSearch && page === 1 && pageSize === DEFAULT_PAGE_SIZE) {
       setOrders(cached.orders);
       setKpis(cached.kpis);
+      setTotal(cached.total);
+      setTotalPages(cached.totalPages);
+      setShownPage(1);
       setLoading(false);
     }
     const isSilent = !!cached || orders.length > 0;
     loadData(isSilent);
-  }, [selectedStatus, sourceFilter, debouncedSearch]);
+  }, [view]);
 
   // Auto-Sync Polling: Check for incoming webhooks every 10 seconds silently
   useEffect(() => {
@@ -152,6 +200,7 @@ export default function OrdersPage() {
   const handleCreateOrder = async (input: OrderCreateInput) => {
     await ordersApi.createOrder(input);
     await loadData();
+    setManualFormKey((key) => key + 1); // Next order starts with an empty form
   };
 
   // Quick Confirm
@@ -370,7 +419,7 @@ export default function OrdersPage() {
       <OrderStats
         stats={kpis}
         selectedStatus={selectedStatus}
-        onSelectStatus={(status) => setSelectedStatus(status)}
+        onSelectStatus={showStatus}
       />
 
       {/* Status Filter Tabs */}
@@ -390,7 +439,7 @@ export default function OrdersPage() {
           return (
             <button
               key={tab.id}
-              onClick={() => setSelectedStatus(tab.id)}
+              onClick={() => showStatus(tab.id)}
               className={`px-4 py-2.5 rounded-xl font-bold whitespace-nowrap transition-all flex items-center gap-2 ${
                 isActive
                   ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs"
@@ -430,7 +479,10 @@ export default function OrdersPage() {
         <div className="flex items-center gap-2 w-full sm:w-auto">
           <select
             value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value)}
+            onChange={(e) => {
+              setSourceFilter(e.target.value);
+              goToPage(1);
+            }}
             className="w-full sm:w-auto text-xs px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden"
           >
             <option value="all">All Channels / Sources</option>
@@ -484,11 +536,28 @@ export default function OrdersPage() {
         selectedOrderIds={selectedOrderIds}
         onToggleSelectOrder={handleToggleSelectOrder}
         onToggleSelectAll={handleToggleSelectAll}
+        footer={
+          <TablePager
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            totalPages={totalPages}
+            itemCount={orders.length}
+            noun="orders"
+            fetching={page !== shownPage}
+            onPageChange={goToPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              goToPage(1);
+            }}
+          />
+        }
       />
 
 
       {/* Manual Order Modal (Day 10) */}
       <ManualOrderModal
+        key={manualFormKey}
         isOpen={isManualModalOpen}
         onClose={() => setIsManualModalOpen(false)}
         onSubmit={handleCreateOrder}

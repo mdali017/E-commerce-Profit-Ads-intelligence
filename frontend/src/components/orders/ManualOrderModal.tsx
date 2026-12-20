@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   Product,
   OrderCreateInput,
@@ -8,9 +8,11 @@ import {
   OrderSource,
   PaymentMethod,
   PaymentStatus,
-  AttributionConfidence,
+  PossibleDuplicateOrder,
 } from "@/types";
 import { productsApi } from "@/lib/products";
+import { ordersApi } from "@/lib/orders";
+import { CampaignSelect, useCampaigns } from "./CampaignSelect";
 import {
   X,
   Plus,
@@ -93,8 +95,17 @@ export function ManualOrderModal({
   // Collapsible Marketing Attribution
   const [showAttribution, setShowAttribution] = useState(false);
   const [utmSource, setUtmSource] = useState("facebook");
-  const [utmCampaign, setUtmCampaign] = useState("");
+  const [campaignId, setCampaignId] = useState(""); // "" = nobody knows
+  const { campaigns, failed: campaignsFailed } = useCampaigns(isOpen);
   const [fbclid, setFbclid] = useState("");
+
+  // Recent orders from the same phone, so one sale is not entered twice
+  const [duplicates, setDuplicates] = useState<{ phone: string; orders: PossibleDuplicateOrder[] }>({
+    phone: "",
+    orders: [],
+  });
+  const [separateOrderPhone, setSeparateOrderPhone] = useState("");
+  const duplicateBoxRef = useRef<HTMLDivElement>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,6 +131,27 @@ export function ManualOrderModal({
     const clean = customerPhone.replace(/\D/g, "");
     return /^01[3-9]\d{8}$/.test(clean);
   }, [customerPhone]);
+
+  const phoneDigits = customerPhone.replace(/\D/g, "");
+  const duplicateOrders = duplicates.phone === phoneDigits ? duplicates.orders : [];
+  const isSeparateOrder = separateOrderPhone === phoneDigits;
+
+  useEffect(() => {
+    if (!isOpen || phoneDigits.length < 11) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      ordersApi
+        .getPossibleDuplicates(phoneDigits)
+        .then((found) => {
+          if (!stale) setDuplicates({ phone: phoneDigits, orders: found });
+        })
+        .catch((err) => console.error("Could not check for duplicate orders:", err));
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, phoneDigits]);
 
   // Handle product selection in item row
   const handleProductSelect = (index: number, productId: string) => {
@@ -252,6 +284,12 @@ export function ManualOrderModal({
       return;
     }
 
+    if (duplicateOrders.length > 0 && !isSeparateOrder) {
+      setError("এই নম্বরে আগে থেকেই অর্ডার আছে। আলাদা অর্ডার হলে নিচের ঘরে টিক দিন।");
+      duplicateBoxRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+
     setSubmitting(true);
     try {
       const orderItems: OrderItemCreateInput[] = validItems.map((it) => ({
@@ -282,12 +320,13 @@ export function ManualOrderModal({
         internal_notes: internalNotes.trim() || null,
         items: orderItems,
         attribution:
-          showAttribution && (utmSource || utmCampaign || fbclid)
+          campaignId || fbclid || (showAttribution && utmSource)
             ? {
                 utm_source: utmSource || null,
-                utm_campaign: utmCampaign || null,
+                campaign_id: campaignId || null,
+                utm_campaign: campaigns.find((c) => c.campaign_id === campaignId)?.name || null,
                 fbclid: fbclid || null,
-                attribution_confidence: "fcommerce_manual" as AttributionConfidence,
+                attribution_confidence: campaignId ? "fcommerce_manual" : "organic",
               }
             : null,
       };
@@ -421,6 +460,36 @@ export function ManualOrderModal({
               </div>
             </div>
 
+            {duplicateOrders.length > 0 && (
+              <div
+                ref={duplicateBoxRef}
+                role="alert"
+                className="mt-3 p-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 space-y-2"
+              >
+                <p className="font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  এই নম্বরে গত ৩ দিনে আরও {duplicateOrders.length}টি অর্ডার আছে
+                </p>
+                <ul className="space-y-0.5">
+                  {duplicateOrders.slice(0, 3).map((o) => (
+                    <li key={o.id}>
+                      {o.order_number}, {o.customer_name}, ৳{Number(o.total_amount).toLocaleString("en-IN")},{" "}
+                      {o.source.replace("_", " ")}, {o.status.replace("_", " ")}
+                    </li>
+                  ))}
+                </ul>
+                <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isSeparateOrder}
+                    onChange={(e) => setSeparateOrderPhone(e.target.checked ? phoneDigits : "")}
+                    className="w-4 h-4 rounded border-amber-400"
+                  />
+                  এটা আলাদা অর্ডার, সেভ করা যাবে
+                </label>
+              </div>
+            )}
+
             {/* Address & City */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-3">
               <div className="md:col-span-3">
@@ -454,6 +523,29 @@ export function ManualOrderModal({
                 </select>
               </div>
             </div>
+
+            {/* Campaign that brought the order: Meta cannot tag phone and inbox orders by itself */}
+            <div className="mt-3">
+              <label
+                htmlFor="manual-order-campaign"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                কোন ক্যাম্পেইন দেখে অর্ডার করেছেন?
+              </label>
+              <CampaignSelect
+                id="manual-order-campaign"
+                campaigns={campaigns}
+                value={campaignId}
+                onChange={setCampaignId}
+                label="কোন ক্যাম্পেইন দেখে অর্ডার করেছেন?"
+                className="text-sm"
+              />
+              {campaignsFailed && (
+                <p className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">
+                  ক্যাম্পেইনের তালিকা আনা যায়নি। অর্ডার সেভ করে পরে বাছাই করতে পারবেন।
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Section 2: Order Items (Products from Catalog) */}
@@ -484,7 +576,7 @@ export function ManualOrderModal({
                     className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 grid grid-cols-12 gap-2.5 items-center"
                   >
                     {/* Catalog Product Select */}
-                    <div className="col-span-12 sm:col-span-5">
+                    <div className="col-span-12 sm:col-span-3">
                       <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">
                         Product
                       </label>
@@ -565,6 +657,36 @@ export function ManualOrderModal({
                           handleItemChange(idx, "unitPrice", parseFloat(e.target.value) || 0)
                         }
                         className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden font-bold"
+                      />
+                    </div>
+
+                    {/* Unit cost: without it the profit of this order cannot be known */}
+                    <div className="col-span-6 sm:col-span-2">
+                      <label
+                        htmlFor={`item-cost-${idx}`}
+                        className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5"
+                      >
+                        কেনা দাম (৳)
+                      </label>
+                      <input
+                        id={`item-cost-${idx}`}
+                        type="number"
+                        min="0"
+                        step="any"
+                        placeholder="জানা নেই"
+                        value={row.unitCostPrice ?? ""}
+                        onChange={(e) =>
+                          handleItemChange(
+                            idx,
+                            "unitCostPrice",
+                            e.target.value === "" ? null : Math.max(0, Number(e.target.value))
+                          )
+                        }
+                        className={`w-full text-xs px-2.5 py-1.5 rounded-lg border bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden font-bold ${
+                          row.unitCostPrice === null
+                            ? "border-amber-400 dark:border-amber-600"
+                            : "border-slate-300 dark:border-slate-700"
+                        }`}
                       />
                     </div>
 
@@ -687,7 +809,7 @@ export function ManualOrderModal({
 
             {showAttribution && (
               <div className="p-4 space-y-4 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
                       UTM Source
@@ -697,18 +819,6 @@ export function ManualOrderModal({
                       placeholder="e.g. facebook / instagram"
                       value={utmSource}
                       onChange={(e) => setUtmSource(e.target.value)}
-                      className="w-full text-xs px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Campaign Name / ID
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Eid_Special_Offer"
-                      value={utmCampaign}
-                      onChange={(e) => setUtmCampaign(e.target.value)}
                       className="w-full text-xs px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                   </div>

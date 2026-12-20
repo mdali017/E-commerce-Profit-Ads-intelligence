@@ -12,15 +12,17 @@ import {
   CourierShipment,
 } from "@/types";
 import { couriersApi } from "@/lib/couriers";
+import { orderProfit } from "@/lib/orderProfit";
 import { FraudCheckBadge } from "@/components/couriers/FraudCheckBadge";
 import { TrackingTimeline } from "@/components/couriers/TrackingTimeline";
+import { OrderCampaignCard } from "./OrderCampaignCard";
+import { PartialDeliveryCard } from "./PartialDeliveryCard";
 import {
   X,
   CheckCircle2,
   Clock,
   Truck,
   TrendingUp,
-  Tag,
   User,
   History,
   Send,
@@ -197,6 +199,7 @@ export function OrderDetailDrawer({
   }, [isOpen, order?.id, initialEditMode]);
 
   if (!isOpen || !order) return null;
+  const profit = orderProfit(order);
 
   const handleSyncShipment = async () => {
     if (!shipment) return;
@@ -237,7 +240,7 @@ export function OrderDetailDrawer({
   const handleItemFieldChange = (
     index: number,
     field: keyof EditableItemRow,
-    value: string | number
+    value: string | number | null
   ) => {
     setEditItems((prev) =>
       prev.map((row, idx) => (idx === index ? { ...row, [field]: value } : row))
@@ -699,7 +702,7 @@ export function OrderDetailDrawer({
                       key={idx}
                       className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 grid grid-cols-12 gap-2 items-end text-xs"
                     >
-                      <div className="col-span-12 sm:col-span-5">
+                      <div className="col-span-12 sm:col-span-8">
                         <label className="block text-[10px] text-slate-400 mb-0.5">
                           Product Name *
                         </label>
@@ -712,7 +715,7 @@ export function OrderDetailDrawer({
                           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
                         />
                       </div>
-                      <div className="col-span-5 sm:col-span-2">
+                      <div className="col-span-12 sm:col-span-4">
                         <label className="block text-[10px] text-slate-400 mb-0.5">SKU</label>
                         <input
                           type="text"
@@ -722,7 +725,7 @@ export function OrderDetailDrawer({
                           className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-mono text-[11px]"
                         />
                       </div>
-                      <div className="col-span-3 sm:col-span-2">
+                      <div className="col-span-3">
                         <label className="block text-[10px] text-slate-400 mb-0.5">Qty</label>
                         <input
                           type="number"
@@ -734,7 +737,7 @@ export function OrderDetailDrawer({
                           className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
                         />
                       </div>
-                      <div className="col-span-3 sm:col-span-2">
+                      <div className="col-span-4">
                         <label className="block text-[10px] text-slate-400 mb-0.5">Price (৳)</label>
                         <input
                           type="number"
@@ -745,6 +748,31 @@ export function OrderDetailDrawer({
                             handleItemFieldChange(idx, "unit_price", Math.max(0, Number(e.target.value || 0)))
                           }
                           className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <label htmlFor={`edit-item-cost-${idx}`} className="block text-[10px] text-slate-400 mb-0.5">
+                          কেনা দাম (৳)
+                        </label>
+                        <input
+                          id={`edit-item-cost-${idx}`}
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          placeholder="জানা নেই"
+                          value={item.unit_cost_price ?? ""}
+                          onChange={(e) =>
+                            handleItemFieldChange(
+                              idx,
+                              "unit_cost_price",
+                              e.target.value === "" ? null : Math.max(0, Number(e.target.value))
+                            )
+                          }
+                          className={`w-full px-2 py-1.5 rounded-lg border bg-white dark:bg-slate-950 text-slate-900 dark:text-white ${
+                            item.unit_cost_price === null || item.unit_cost_price === undefined
+                              ? "border-amber-400 dark:border-amber-600"
+                              : "border-slate-300 dark:border-slate-700"
+                          }`}
                         />
                       </div>
                       <div className="col-span-1 flex justify-end">
@@ -1103,49 +1131,18 @@ export function OrderDetailDrawer({
                       Locked Gross Profit:
                     </span>
                     <span className="text-base font-black text-emerald-400">
-                      ৳{Number(order.gross_profit).toFixed(0)}
+                      {profit === null ? "—" : `৳${profit.toFixed(0)}`}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Marketing Attribution (UTM & Ads) */}
-              {order.attribution && (
-                <div className="bg-slate-50 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-2 text-xs">
-                  <h3 className="font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 text-[11px] flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-blue-500" />
-                    Marketing Attribution
-                  </h3>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <span className="text-slate-400 text-[11px]">UTM Source:</span>
-                      <span className="block font-semibold text-slate-800 dark:text-slate-200">
-                        {order.attribution.utm_source || "N/A"}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 text-[11px]">UTM Campaign:</span>
-                      <span className="block font-semibold text-slate-800 dark:text-slate-200">
-                        {order.attribution.utm_campaign || "N/A"}
-                      </span>
-                    </div>
-                    {order.attribution.fbclid && (
-                      <div className="col-span-2">
-                        <span className="text-slate-400 text-[11px]">FB Click ID (fbclid):</span>
-                        <span className="block font-mono text-[10px] truncate text-slate-600 dark:text-slate-400">
-                          {order.attribution.fbclid}
-                        </span>
-                      </div>
-                    )}
-                    <div>
-                      <span className="text-slate-400 text-[11px]">Attribution Confidence:</span>
-                      <span className="block font-semibold text-blue-600 dark:text-blue-400">
-                        {order.attribution.attribution_confidence}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+              {order.status === "delivered" && onUpdateOrder && (
+                <PartialDeliveryCard key={`partial-${order.id}`} order={order} onSave={onUpdateOrder} />
               )}
+
+              {/* Campaign credited for this order */}
+              <OrderCampaignCard key={`campaign-${order.id}`} order={order} />
 
               {/* Order Lifecycle Transition History Audit Log */}
               <div>

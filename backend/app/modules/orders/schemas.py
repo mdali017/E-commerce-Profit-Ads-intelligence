@@ -144,6 +144,25 @@ class OrderUpdate(BaseModel):
     items: Optional[List[OrderItemCreate]] = None
     sync_to_store: bool = True
 
+    # What really happened at the door (delivered orders only)
+    is_partial_delivery: Optional[bool] = None
+    realized_amount: Optional[Decimal] = Field(default=None, ge=0)
+    realized_cogs: Optional[Decimal] = Field(default=None, ge=0)
+
+
+class OrderCampaignUpdate(BaseModel):
+    campaign_id: Optional[str] = None  # null = nobody knows which campaign it came from
+
+
+class PossibleDuplicate(BaseModel):
+    id: str
+    order_number: str
+    customer_name: str
+    source: str
+    status: str
+    total_amount: Decimal
+    order_date: datetime
+
 
 class OrderResponse(OrderBase):
     id: str
@@ -164,6 +183,11 @@ class OrderResponse(OrderBase):
     created_at: datetime
     updated_at: datetime
     item_count: Optional[int] = 0
+    closed_at: Optional[datetime] = None
+    is_partial_delivery: bool = False
+    realized_amount: Optional[Decimal] = None
+    realized_cogs: Optional[Decimal] = None
+    possible_duplicate_of: Optional[str] = None  # Number of another recent order from the same phone
 
     class Config:
         from_attributes = True
@@ -189,6 +213,14 @@ class OrderDeleteResponse(BaseModel):
 # ==========================================
 # Order KPI Summary Statistics
 # ==========================================
+class PaginatedOrdersResponse(BaseModel):
+    items: List[OrderResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 class OrderKPIStats(BaseModel):
     total_orders: int
     pending_orders: int
