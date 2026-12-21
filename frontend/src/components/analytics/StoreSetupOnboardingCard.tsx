@@ -17,7 +17,150 @@ import {
   ChevronUp,
   Settings2,
   Plus,
+  Info,
+  X,
 } from "lucide-react";
+
+interface IntegrationPopoverProps {
+  integrations?: IntegrationStatus;
+  loading?: boolean;
+  onConnectStore: () => void;
+  onConnectMetaAds: () => void;
+  onConnectCourier: () => void;
+  onAddProductCost: () => void;
+}
+
+/** Compact header info button & popover showing all 4 integration connections & quick manage links. */
+export function IntegrationStatusInfoButton({
+  integrations,
+  loading = false,
+  onConnectStore,
+  onConnectMetaAds,
+  onConnectCourier,
+  onAddProductCost,
+}: IntegrationPopoverProps) {
+  const [open, setOpen] = useState(false);
+
+  if (loading && !integrations) return null;
+
+  const storeConnected = integrations?.store_connected ?? false;
+  const metaConnected = integrations?.meta_ads_connected ?? false;
+  const courierConnected = integrations?.courier_connected ?? false;
+  const productsConfigured = integrations?.products_configured ?? false;
+  const connectedCouriers = integrations?.connected_couriers ?? [];
+  const totalConnected = [storeConnected, metaConnected, courierConnected, productsConfigured].filter(Boolean).length;
+
+  const items = [
+    {
+      label: "Store Webhook",
+      connected: storeConnected,
+      icon: Globe,
+      color: "text-blue-500",
+      onClick: onConnectStore,
+    },
+    {
+      label: "Meta Ads & ROAS",
+      connected: metaConnected,
+      icon: Share2,
+      color: "text-purple-500",
+      onClick: onConnectMetaAds,
+    },
+    {
+      label:
+        connectedCouriers.length > 0
+          ? `Courier (${connectedCouriers.map((c) => c.charAt(0).toUpperCase() + c.slice(1)).join(", ")})`
+          : "Courier API",
+      connected: courierConnected,
+      icon: Truck,
+      color: "text-emerald-500",
+      onClick: onConnectCourier,
+    },
+    {
+      label: "Product COGS",
+      connected: productsConfigured,
+      icon: Package,
+      color: "text-amber-500",
+      onClick: onAddProductCost,
+    },
+  ];
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+          totalConnected === 4
+            ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70"
+            : "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70"
+        }`}
+        title="Connected Systems & Integrations"
+        aria-expanded={open}
+      >
+        <Info className="w-3.5 h-3.5" />
+        <span>{totalConnected}/4 Connected</span>
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <div className="absolute left-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl p-3.5 z-40 space-y-2.5">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Connected Systems ({totalConnected}/4)
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  লাইভ সিঙ্কিং ও সেটিংস ম্যানেজ করুন
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      item.onClick();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${item.color}`} />
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                        item.connected
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                          : "bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300"
+                      }`}
+                    >
+                      {item.connected ? "Active" : "Setup"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 interface StoreSetupOnboardingCardProps {
   integrations?: IntegrationStatus;
@@ -102,82 +245,9 @@ export function StoreSetupOnboardingCard({
     return "Courier (Steadfast/Pathao)";
   };
 
-  // 1. ALL CONNECTED (100% COMPLETE) SLIM STATE
+  // 1. ALL CONNECTED (100% COMPLETE): tucked into header i-button to keep overview clutter-free
   if (allConnected && !isExpanded) {
-    return (
-      <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-emerald-500/10 via-teal-500/5 to-transparent dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900/60 p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 transition-all">
-        <div className="flex items-center space-x-3">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                All 4 Systems Connected & Live Syncing
-              </h3>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                100% Active
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Live orders, ad spend, and courier reconciliation are actively computing your Net Profit in real-time.
-            </p>
-          </div>
-        </div>
-
-        {/* Compact Badges Row */}
-        <div className="flex items-center flex-wrap gap-2">
-          <button
-            onClick={onConnectStore}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:border-emerald-500 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-            title="Manage Store Webhooks"
-          >
-            <Globe className="w-3.5 h-3.5 text-blue-500" />
-            <span>Store</span>
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-          </button>
-
-          <button
-            onClick={onConnectMetaAds}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:border-emerald-500 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-            title="Manage Meta Ad Account"
-          >
-            <Share2 className="w-3.5 h-3.5 text-purple-500" />
-            <span>Meta Ads</span>
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-          </button>
-
-          <button
-            onClick={onConnectCourier}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:border-emerald-500 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-            title="Manage Steadfast & Pathao Courier Integrations"
-          >
-            <Truck className="w-3.5 h-3.5 text-emerald-500" />
-            <span>{connectedCouriers.length > 1 ? "Couriers (Multi)" : "Courier"}</span>
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-          </button>
-
-          <button
-            onClick={onAddProductCost}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:border-emerald-500 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-            title="Manage Product Catalog COGS"
-          >
-            <Package className="w-3.5 h-3.5 text-amber-500" />
-            <span>COGS</span>
-            <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-          </button>
-
-          <button
-            onClick={() => setIsExpanded(true)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white border border-slate-200 dark:border-slate-800 hover:bg-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Manage</span>
-            <ChevronDown className="w-3 h-3 ml-0.5" />
-          </button>
-        </div>
-      </div>
-    );
+    return null;
   }
 
   // Count how many cards are pending

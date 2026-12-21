@@ -32,7 +32,7 @@ export function ExecutiveHeroKPIs({
     : false;
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
       {/* 1. Real Delivered ROAS vs Claimed */}
       <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden">
         <div className="flex items-center justify-between gap-2">
@@ -75,35 +75,7 @@ export function ExecutiveHeroKPIs({
         <div className="absolute bottom-0 left-0 right-0 h-1 bg-blue-500" />
       </div>
 
-      {/* 2. Total Ad Spend */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            Total Ad Spend
-          </span>
-          <Zap className="w-4 h-4 text-purple-500" />
-        </div>
-        <div className="mt-2 flex items-baseline space-x-1 min-h-8">
-          {isBusy ? (
-            <MetricValueLoader width="w-24" height="h-7" />
-          ) : (
-            <span className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
-              {currency}{Number(kpis.total_ad_spend).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-            </span>
-          )}
-        </div>
-        <div className="mt-2 text-[11px] text-slate-400 dark:text-slate-500 truncate flex items-center gap-1">
-          <span>OPEX Prorated:</span>
-          {isBusy ? (
-            <MetricValueLoader width="w-14" height="h-3" />
-          ) : (
-            <span>{currency}{Number(kpis.total_opex).toLocaleString()}</span>
-          )}
-        </div>
-        <div className="absolute bottom-0 left-0 right-0 h-1 bg-purple-500" />
-      </div>
-
-      {/* 3. Courier Delivery Success % */}
+      {/* 2. Courier Delivery Success % */}
       <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">

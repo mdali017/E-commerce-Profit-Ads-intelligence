@@ -10,8 +10,13 @@ import { AIBusinessAnalystCard } from "@/components/analytics/AIBusinessAnalystC
 import { BleedingCampaignsBanner } from "@/components/analytics/BleedingCampaignsBanner";
 import { ExecutiveAlertsFeed } from "@/components/analytics/ExecutiveAlertsFeed";
 import { ChannelRevenueCard } from "@/components/analytics/ChannelRevenueCard";
-import { PnLTrendChart } from "@/components/pnl/PnLTrendChart";
-import { StoreSetupOnboardingCard } from "@/components/analytics/StoreSetupOnboardingCard";
+import { MoneyFlowDonut } from "@/components/analytics/MoneyFlowDonut";
+import { OrderStatusDonut } from "@/components/analytics/OrderStatusDonut";
+import { SalesVsAdSpendChart, DailyProfitChart, DailyDataTable } from "@/components/analytics/DailyTrendCharts";
+import {
+  StoreSetupOnboardingCard,
+  IntegrationStatusInfoButton,
+} from "@/components/analytics/StoreSetupOnboardingCard";
 import { ConnectMetaModal } from "@/components/ads/ConnectMetaModal";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
 import { WooCommerceSettingsModal } from "@/components/orders/WooCommerceSettingsModal";
@@ -220,7 +225,7 @@ export default function OverviewPage() {
       {/* Top Header & Range Switcher */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               Executive Command Center
             </h1>
@@ -228,6 +233,14 @@ export default function OverviewPage() {
               <Sparkles className="w-3 h-3 mr-1" />
               Unified Intelligence
             </span>
+            <IntegrationStatusInfoButton
+              integrations={data?.integrations}
+              loading={loading && !data}
+              onConnectStore={() => setIsStoreModalOpen(true)}
+              onConnectMetaAds={() => setIsMetaModalOpen(true)}
+              onConnectCourier={() => setIsCourierModalOpen(true)}
+              onAddProductCost={() => setIsProductModalOpen(true)}
+            />
           </div>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             Ground-truth reconciliation of Meta Ad Spend, Steadfast/Pathao Courier Cash, and Real Net Profit.
@@ -294,26 +307,39 @@ export default function OverviewPage() {
           <>
             {setupFirst && setupCard}
 
-            {/* Sales - expenses = profit, and what is still missing from that sum */}
+            {/* 1. First Stat: Sales - Expenses = Net Profit */}
             <ProfitAtAGlance kpis={data?.kpis} quality={data?.data_quality} loading={isMetricsLoading} />
             {!isMetricsLoading && <DataQualityNotice quality={data?.data_quality} />}
 
-            {!setupFirst && setupCard}
+            {/* 2. Graphs Immediately After First Stat */}
+            <section aria-label="ব্যবসার চার্ট" className="space-y-4">
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                <MoneyFlowDonut kpis={data?.kpis} loading={isMetricsLoading} />
+                <OrderStatusDonut kpis={data?.kpis} loading={isMetricsLoading} />
+              </div>
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+                <SalesVsAdSpendChart points={data?.daily_trends} loading={isMetricsLoading} />
+                <DailyProfitChart points={data?.daily_trends} loading={isMetricsLoading} />
+              </div>
+              {!isMetricsLoading && <DailyDataTable points={data?.daily_trends} />}
+            </section>
 
-            {/* 1. Executive Hero KPIs */}
+            {/* 3. Key Operational Health KPIs (ROAS, Delivery %, Courier COD) */}
             <ExecutiveHeroKPIs kpis={data?.kpis} loading={isMetricsLoading} />
 
-            {/* 2. Bleeding Ad Campaigns Alert Banner */}
+            {/* 4. Actionable Warnings (shown only when present) */}
             {data && data.bleeding_campaigns.length > 0 && (
               <BleedingCampaignsBanner campaigns={data.bleeding_campaigns} />
             )}
 
-            {/* 3. System Alerts & Anomalies Feed */}
             {data && data.alerts.length > 0 && (
               <ExecutiveAlertsFeed alerts={data.alerts} onDismiss={handleDismissAlert} />
             )}
 
-            {/* 4. AI Business Analyst Diagnostic Briefing Card */}
+            {/* 5. Onboarding (only if setup < 4/4, placed calmly after core views for existing shops) */}
+            {!setupFirst && setupCard}
+
+            {/* 6. AI Business Analyst Diagnostic Briefing */}
             <AIBusinessAnalystCard
               briefing={briefing}
               loading={(loading && !briefing) || isLoadingBriefing}
@@ -321,58 +347,47 @@ export default function OverviewPage() {
               onRegenerate={() => generateBriefing(dateRange)}
             />
 
-            {/* 5. Charts & Operational Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Daily Net Profit Trend Timeseries */}
-              <div className="lg:col-span-2">
-                <PnLTrendChart
-                  points={(data?.daily_trends as any) ?? []}
-                  loading={isMetricsLoading}
-                />
-              </div>
+            {/* 7. Sales Channels & Quick Operational Shortcuts */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <ChannelRevenueCard
+                sources={data?.revenue_by_source ?? []}
+                loading={isMetricsLoading}
+              />
 
-              {/* Sales Channel Breakdown & Shortcuts */}
-              <div className="space-y-6">
-                <ChannelRevenueCard
-                  sources={data?.revenue_by_source ?? []}
-                  loading={isMetricsLoading}
-                />
-
-                {/* Quick Operation Shortcuts */}
-                <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Quick Management Shortcuts
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Link
-                      href="/orders"
-                      className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 hover:bg-emerald-50/20 dark:hover:bg-emerald-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>New Order</span>
-                    </Link>
-                    <Link
-                      href="/couriers"
-                      className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-blue-500/50 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      <Truck className="w-3.5 h-3.5 text-blue-500" />
-                      <span>Courier Dispatch</span>
-                    </Link>
-                    <Link
-                      href="/ads"
-                      className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-purple-500/50 hover:bg-purple-50/20 dark:hover:bg-purple-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      <Share2 className="w-3.5 h-3.5 text-purple-500" />
-                      <span>Sync Meta Ads</span>
-                    </Link>
-                    <Link
-                      href="/crm"
-                      className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-amber-500/50 hover:bg-amber-50/20 dark:hover:bg-amber-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      <Send className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Send SMS</span>
-                    </Link>
-                  </div>
+              {/* Quick Operation Shortcuts */}
+              <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Quick Management Shortcuts
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <Link
+                    href="/orders"
+                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 hover:bg-emerald-50/20 dark:hover:bg-emerald-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>New Order</span>
+                  </Link>
+                  <Link
+                    href="/couriers"
+                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-blue-500/50 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    <Truck className="w-3.5 h-3.5 text-blue-500" />
+                    <span>Courier Dispatch</span>
+                  </Link>
+                  <Link
+                    href="/ads"
+                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-purple-500/50 hover:bg-purple-50/20 dark:hover:bg-purple-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    <Share2 className="w-3.5 h-3.5 text-purple-500" />
+                    <span>Sync Meta Ads</span>
+                  </Link>
+                  <Link
+                    href="/crm"
+                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-amber-500/50 hover:bg-amber-50/20 dark:hover:bg-amber-950/20 transition-colors flex items-center space-x-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    <Send className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Send SMS</span>
+                  </Link>
                 </div>
               </div>
             </div>
