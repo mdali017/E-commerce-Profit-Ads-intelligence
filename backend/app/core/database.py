@@ -10,7 +10,7 @@ from app.core.config import settings
 
 # Determine engine parameters
 engine_kwargs = {
-    "echo": settings.DEBUG,
+    "echo": settings.DEBUG and not settings.is_production,
     "future": True,
 }
 

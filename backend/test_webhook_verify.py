@@ -43,6 +43,9 @@ async def run_webhook_verify_tests():
             token = s_res.json()["access_token"]
             tenant_id = s_res.json()["active_tenant_id"]
             headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant_id}
+            wh_cfg = await client.get("/api/v1/orders/webhook/config", headers=headers)
+            assert wh_cfg.status_code == 200, wh_cfg.text
+            wh_token = wh_cfg.json()["webhook_secret"]
 
             # 2. Before any real webhook ping: Verify MUST return verified=False (pending)
             pending_res = await client.post(
@@ -57,7 +60,7 @@ async def run_webhook_verify_tests():
 
             # 3. Sample test order MUST NOT fake live website handshake verification
             sample_res = await client.post(
-                f"/api/v1/orders/webhook/test-sample?tenant_id={tenant_id}&platform=woocommerce",
+                f"/api/v1/orders/webhook/test-sample?platform=woocommerce",
                 headers=headers,
             )
             assert sample_res.status_code == 201, sample_res.text
@@ -72,7 +75,7 @@ async def run_webhook_verify_tests():
 
             # 4. Simulate real WooCommerce Save Webhook ping with X-WC-Webhook-Source header
             ping_res = await client.post(
-                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}",
                 content="webhook_id=42",
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded",
@@ -104,7 +107,7 @@ async def run_webhook_verify_tests():
 
             # 6. Shopify probe ping records Shopify verified connection independently
             shp_ping = await client.post(
-                f"/api/v1/orders/webhook/shopify?tenant_id={tenant_id}",
+                f"/api/v1/orders/webhook/shopify?tenant_id={tenant_id}&token={wh_token}",
                 json={},
                 headers={"X-Shopify-Shop-Domain": "dhaka-linen.myshopify.com"},
             )
@@ -172,7 +175,7 @@ async def run_webhook_verify_tests():
 
             # 8. Reconnect WooCommerce via updated Delivery URL (?tenant_id=...&v=<reconnect_token>)
             reconn_ping = await client.post(
-                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&v={reconnect_token}",
+                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}&v={reconnect_token}",
                 content="webhook_id=42",
                 headers={
                     "Content-Type": "application/x-www-form-urlencoded",

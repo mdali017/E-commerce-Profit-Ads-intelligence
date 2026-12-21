@@ -1,10 +1,14 @@
 from typing import List, Union, Optional
-from pydantic import AnyHttpUrl, field_validator
+from pydantic import AnyHttpUrl, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 import email_validator
 
 # Disable DNS MX lookup for fast offline validation
 email_validator.CHECK_DELIVERABILITY = False
+
+
+# Public development fallback. It must never be used when ENVIRONMENT=production.
+DEV_SECRET_KEY = "supersecretdevelopmentkeythatisatleast32byteslong123456"
 
 
 class Settings(BaseSettings):
@@ -24,7 +28,7 @@ class Settings(BaseSettings):
     REDIS_URL: Optional[str] = None
 
     # Security & JWT
-    SECRET_KEY: str = "supersecretdevelopmentkeythatisatleast32byteslong123456"
+    SECRET_KEY: str = DEV_SECRET_KEY
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
 
@@ -43,6 +47,10 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "noreply@profitpulse.app"
     SMTP_USE_TLS: bool = True
     RESEND_API_KEY: Optional[str] = None
+
+    # Mock/sandbox integrations (fake couriers, fake Meta data, simulated SMS).
+    # Unset = allowed in development, always OFF in production.
+    ALLOW_MOCK_INTEGRATIONS: Optional[bool] = None
 
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
@@ -63,6 +71,33 @@ class Settings(BaseSettings):
             if "?" in v:
                 v = v.split("?")[0]
         return v
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    @property
+    def mock_integrations_allowed(self) -> bool:
+        if self.is_production:
+            return False
+        return True if self.ALLOW_MOCK_INTEGRATIONS is None else self.ALLOW_MOCK_INTEGRATIONS
+
+    @model_validator(mode="after")
+    def _refuse_unsafe_production_config(self):
+        if not self.is_production:
+            return self
+        problems = []
+        if self.SECRET_KEY == DEV_SECRET_KEY or len(self.SECRET_KEY) < 32:
+            problems.append("SECRET_KEY must be a unique random value of at least 32 characters")
+        if self.DEBUG:
+            problems.append("DEBUG must be False")
+        if self.DATABASE_URL.startswith("sqlite"):
+            problems.append("DATABASE_URL must point to PostgreSQL, not SQLite")
+        if self.ALLOW_MOCK_INTEGRATIONS:
+            problems.append("ALLOW_MOCK_INTEGRATIONS must not be enabled")
+        if problems:
+            raise ValueError("Unsafe production configuration: " + "; ".join(problems))
+        return self
 
     model_config = SettingsConfigDict(
         env_file=(".env", "backend/.env"),

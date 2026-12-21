@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
 from decimal import Decimal
 
+from app.core.config import settings
 from app.modules.couriers.models import CourierCredential, ShipmentStatus
 
 
@@ -13,6 +14,8 @@ class BaseCourierConnector(ABC):
 
     @staticmethod
     def is_mock_credential(credential: CourierCredential) -> bool:
+        if not settings.mock_integrations_allowed:
+            return False
         key = (credential.api_key or credential.client_id or "").strip().lower()
         return key.startswith(("mock_", "test_", "demo_", "stdf_key_", "pth_key_", "ecr_key_"))
 

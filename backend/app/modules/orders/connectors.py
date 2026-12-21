@@ -88,6 +88,8 @@ class UniversalCustomStoreConnector:
 
         # Resolve Address
         shipping_obj = payload.get("shipping") or payload.get("shipping_address") or {}
+        if not isinstance(shipping_obj, dict):
+            shipping_obj = {}
         shipping_address = (
             payload.get("shipping_address")
             or payload.get("address")

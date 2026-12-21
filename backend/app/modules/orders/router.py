@@ -9,6 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.redis import delete_cache_prefix
+from app.core.webhook_auth import (
+    authenticate_webhook,
+    get_or_create_webhook_secret,
+    rotate_webhook_secret,
+)
 from app.core.dependencies import (
     get_tenant_context,
     require_roles,
@@ -271,19 +276,9 @@ async def backfill_order_cogs(
 
 
 
-async def _resolve_webhook_tenant_id(
-    db: AsyncSession,
-    tenant_id: Optional[str],
-    x_tenant_id: Optional[str],
-    allow_fallback: bool = True,
-) -> Optional[str]:
-    effective = tenant_id or x_tenant_id
-    if effective:
-        return effective
-    if allow_fallback:
-        t_res = await db.execute(select(Tenant.id).limit(1))
-        return t_res.scalars().first()
-    return None
+def _resolve_webhook_tenant_id(tenant_id: Optional[str], x_tenant_id: Optional[str]) -> Optional[str]:
+    """Webhooks must name their workspace explicitly. Never guess one."""
+    return tenant_id or x_tenant_id
 
 
 @router.api_route(
@@ -312,6 +307,8 @@ async def woocommerce_webhook(
 
     raw_body = await request.body()
     body_str = raw_body.decode("utf-8", errors="ignore") if raw_body else ""
+
+    await authenticate_webhook(db, tenant_id or x_tenant_id, request, raw_body)
 
     x_wc_topic = (request.headers.get("x-wc-webhook-topic") or "").lower()
     x_wc_event = (request.headers.get("x-wc-webhook-event") or "").lower()
@@ -351,12 +348,7 @@ async def woocommerce_webhook(
             content={"status": "active", "message": "WooCommerce ping or probe acknowledged"},
         )
 
-    effective_tenant_id = await _resolve_webhook_tenant_id(db, tenant_id, x_tenant_id)
-    if not effective_tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="tenant_id query parameter or X-Tenant-ID header is required for WooCommerce webhook.",
-        )
+    effective_tenant_id = _resolve_webhook_tenant_id(tenant_id, x_tenant_id)
 
     order_res = await WooCommerceConnector.ingest_webhook_order(
         db=db,
@@ -391,15 +383,13 @@ async def custom_store_webhook(
         )
 
     explicit_tenant_id = tenant_id or x_tenant_id
-    effective_tenant_id = await _resolve_webhook_tenant_id(db, tenant_id, x_tenant_id)
-    if not effective_tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="tenant_id query parameter or X-Tenant-ID header is required for custom store webhook.",
-        )
+    raw_body = await request.body()
+    effective_tenant_id = await authenticate_webhook(db, explicit_tenant_id, request, raw_body)
 
     try:
-        payload = await request.json()
+        payload = json.loads(raw_body.decode("utf-8")) if raw_body else None
+        if payload is None:
+            raise ValueError("empty")
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -445,12 +435,12 @@ async def shopify_webhook(
 
     raw_body = await request.body()
     body_str = raw_body.decode("utf-8", errors="ignore") if raw_body else ""
+    explicit_tenant_id = tenant_id or x_tenant_id
+    await authenticate_webhook(db, explicit_tenant_id, request, raw_body)
     try:
         payload = json.loads(body_str) if body_str else {}
     except Exception:
         payload = {}
-
-    explicit_tenant_id = tenant_id or x_tenant_id
 
     if not payload or ("id" not in payload and "line_items" not in payload):
         await _record_webhook_connection(
@@ -461,12 +451,7 @@ async def shopify_webhook(
             content={"status": "active", "message": "Shopify webhook probe verified"},
         )
 
-    effective_tenant_id = await _resolve_webhook_tenant_id(db, tenant_id, x_tenant_id)
-    if not effective_tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="tenant_id query parameter or X-Tenant-ID header is required for Shopify webhook.",
-        )
+    effective_tenant_id = _resolve_webhook_tenant_id(tenant_id, x_tenant_id)
 
     order_res = await ShopifyConnector.ingest_webhook_order(
         db=db,
@@ -487,26 +472,42 @@ async def shopify_webhook(
 )
 async def simulate_test_order(
     platform: str = Query("woocommerce", description="Platform type: woocommerce, custom, shopify, wix, nextjs, php"),
-    tenant_id: Optional[str] = Query(None),
-    x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Simulate and ingest a realistic sample order for any platform.
+    Simulate and ingest a realistic sample order for any platform (signed-in owners/admins only).
     Allows users to verify integrations immediately on their dashboard with 1 click.
     """
-    effective_tenant_id = tenant_id or x_tenant_id
-    if not effective_tenant_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="tenant_id query parameter or X-Tenant-ID header is required.",
-        )
-
     return await SampleStoreOrderGenerator.simulate_test_order(
         db=db,
-        tenant_id=effective_tenant_id,
+        tenant_id=context.tenant_id,
         platform=platform,
     )
+
+
+@router.get(
+    "/webhook/config",
+    summary="Get Webhook Secret For This Workspace",
+)
+async def get_webhook_config(
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Returns the secret that must be appended to webhook URLs as `token=`."""
+    return {"webhook_secret": await get_or_create_webhook_secret(db, context.tenant_id)}
+
+
+@router.post(
+    "/webhook/config/rotate",
+    summary="Rotate Webhook Secret",
+)
+async def rotate_webhook_config(
+    context: TenantContext = Depends(require_roles([UserRole.OWNER, UserRole.ADMIN])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Issues a new secret. Existing store webhooks stop working until their URL is updated."""
+    return {"webhook_secret": await rotate_webhook_secret(db, context.tenant_id)}
 
 
 @router.get(

@@ -45,6 +45,7 @@ export function StoreConnectionModal({
   const [verifyingConnection, setVerifyingConnection] = useState(false);
   const [verifyResult, setVerifyResult] = useState<WebhookVerifyResult | null>(null);
   const [reconnectToken, setReconnectToken] = useState<string | null>(null);
+  const [webhookSecret, setWebhookSecret] = useState<string>("");
 
   // Primary WooCommerce Read/Write REST API state + collapsible manual webhook fallback
   const [manualWebhookOpen, setManualWebhookOpen] = useState(false);
@@ -90,6 +91,14 @@ export function StoreConnectionModal({
       }
     }
   };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    ordersApi
+      .getWebhookConfig()
+      .then((cfg) => setWebhookSecret(cfg.webhook_secret))
+      .catch(() => setWebhookSecret(""));
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -216,6 +225,7 @@ export function StoreConnectionModal({
   // Dedicated Webhook Endpoints (append fresh nonce after disconnect so WooCommerce forces a new ping)
   const queryParts: string[] = [];
   if (tenantId) queryParts.push(`tenant_id=${tenantId}`);
+  if (webhookSecret) queryParts.push(`token=${encodeURIComponent(webhookSecret)}`);
   if (reconnectToken) queryParts.push(`v=${reconnectToken}`);
   const querySuffix = queryParts.length > 0 ? `?${queryParts.join("&")}` : "";
 

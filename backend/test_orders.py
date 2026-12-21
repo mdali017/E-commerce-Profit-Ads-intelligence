@@ -46,6 +46,9 @@ async def test_orders_module():
             "Authorization": f"Bearer {owner_token}",
             "X-Tenant-ID": tenant_id,
         }
+        wh_cfg = await client.get("/api/v1/orders/webhook/config", headers=headers)
+        assert wh_cfg.status_code == 200, wh_cfg.text
+        wh_token = wh_cfg.json()["webhook_secret"]
         print(f"1. Workspace Configured: ID={tenant_id}")
 
         # 3. Create a Catalog Product with COGS & Variant for testing auto-pricing
@@ -237,7 +240,7 @@ async def test_orders_module():
         }
 
         wc_res = await client.post(
-            f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+            f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}",
             json=wc_webhook_payload,
         )
         assert wc_res.status_code in (200, 201), wc_res.text
@@ -252,7 +255,7 @@ async def test_orders_module():
 
         # 10. Test WooCommerce Webhook Idempotency (Resend same webhook)
         wc_dup_res = await client.post(
-            f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+            f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}",
             json=wc_webhook_payload,
         )
         assert wc_dup_res.status_code in (200, 201)
@@ -283,7 +286,7 @@ async def test_orders_module():
             ],
         }
         custom_res = await client.post(
-            f"/api/v1/orders/webhook/custom?tenant_id={tenant_id}",
+            f"/api/v1/orders/webhook/custom?tenant_id={tenant_id}&token={wh_token}",
             json=custom_payload,
         )
         assert custom_res.status_code in (200, 201), custom_res.text
@@ -326,7 +329,7 @@ async def test_orders_module():
             ],
         }
         shopify_res = await client.post(
-            f"/api/v1/orders/webhook/shopify?tenant_id={tenant_id}",
+            f"/api/v1/orders/webhook/shopify?tenant_id={tenant_id}&token={wh_token}",
             json=shopify_payload,
         )
         assert shopify_res.status_code in (200, 201), shopify_res.text
@@ -337,7 +340,8 @@ async def test_orders_module():
 
         # 10d. Test 1-Click Platform Test Simulation Endpoint
         sim_res = await client.post(
-            f"/api/v1/orders/webhook/test-sample?tenant_id={tenant_id}&platform=wix",
+            f"/api/v1/orders/webhook/test-sample?platform=wix",
+            headers=headers,
         )
         assert sim_res.status_code == 201, sim_res.text
         sim_order = sim_res.json()

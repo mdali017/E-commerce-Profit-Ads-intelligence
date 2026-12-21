@@ -155,6 +155,13 @@ export const ordersApi = {
     });
   },
 
+  async getWebhookConfig(): Promise<{ webhook_secret: string }> {
+    return apiClient<{ webhook_secret: string }>("/orders/webhook/config", {
+      method: "GET",
+      requiresTenant: true,
+    });
+  },
+
   async getWebhookStatus(platform: string = "woocommerce"): Promise<WebhookVerifyResult> {
     const qs = new URLSearchParams({ platform });
     return apiClient<WebhookVerifyResult>(`/orders/webhook/status?${qs.toString()}`, {

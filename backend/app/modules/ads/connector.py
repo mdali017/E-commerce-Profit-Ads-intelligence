@@ -7,6 +7,7 @@ from datetime import datetime, date, timedelta
 from typing import List, Dict, Any, Optional
 
 from fastapi import HTTPException, status
+from app.core.config import settings
 from app.core.http import get_http_client
 
 logger = logging.getLogger("meta_connector")
@@ -43,6 +44,8 @@ class MetaMarketingConnector:
 
     @staticmethod
     def _is_mock_token(access_token: str) -> bool:
+        if not settings.mock_integrations_allowed:
+            return False
         tok = (access_token or "").strip().lower()
         return tok.startswith(("mock_", "test_"))
 

@@ -30,6 +30,7 @@ from app.modules.crm.sms_connector import get_sms_connector, BaseSMSConnector
 from app.modules.orders.models import Order, OrderStatus
 from app.modules.workspaces.models import Tenant
 from app.modules.workspaces.quotas import is_feature_enabled
+from app.core.config import settings
 from app.core.redis import get_cache, set_cache, delete_cache
 
 
@@ -355,6 +356,21 @@ class CRMService:
         )
         res = await db.execute(stmt)
         cred = res.scalar_one_or_none()
+
+        if not cred and not settings.mock_integrations_allowed:
+            # Production: do not auto-create a fake gateway. Return an unsaved, inactive placeholder.
+            now = datetime.utcnow()
+            return SMSGatewayCredential(
+                id="unconfigured",
+                tenant_id=tenant_id,
+                provider=SMSProvider.SIMULATED.value,
+                api_key="",
+                sender_id="Not configured",
+                is_active=False,
+                remaining_balance=Decimal("0.00"),
+                created_at=now,
+                updated_at=now,
+            )
 
         if not cred:
             cred = SMSGatewayCredential(

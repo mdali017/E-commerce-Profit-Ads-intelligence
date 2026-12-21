@@ -47,6 +47,9 @@ async def run_order_edit_and_sync_tests():
             token = s_res.json()["access_token"]
             tenant_id = s_res.json()["active_tenant_id"]
             headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant_id}
+            wh_cfg = await client.get("/api/v1/orders/webhook/config", headers=headers)
+            assert wh_cfg.status_code == 200, wh_cfg.text
+            wh_token = wh_cfg.json()["webhook_secret"]
 
             p_res = await client.post(
                 "/api/v1/products/",
@@ -83,7 +86,7 @@ async def run_order_edit_and_sync_tests():
                 ],
             }
             wh_res = await client.post(
-                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}",
                 json=wc_payload,
                 headers={"X-WC-Webhook-Source": "https://bedsheet.skylightitsolution.com/"},
             )
@@ -190,7 +193,7 @@ async def run_order_edit_and_sync_tests():
             # 7. Enable sync_delete_to_store=True -> Delete moves WooCommerce order to Trash
             wc_payload_2 = {**wc_payload, "id": 7002}
             wh2 = await client.post(
-                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+                f"/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}",
                 json=wc_payload_2,
             )
             assert wh2.status_code == 200, wh2.text
@@ -228,7 +231,7 @@ async def run_order_edit_and_sync_tests():
                     "consumer_secret": "cs_mock_secret9999",
                     "two_way_sync_enabled": True,
                     "sync_delete_to_store": False,
-                    "webhook_delivery_url": f"https://enlarging-plural-unfrosted.ngrok-free.dev/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}",
+                    "webhook_delivery_url": f"https://enlarging-plural-unfrosted.ngrok-free.dev/api/v1/orders/webhook/woocommerce?tenant_id={tenant_id}&token={wh_token}",
                 },
             )
             assert primary_res.status_code == 200, primary_res.text

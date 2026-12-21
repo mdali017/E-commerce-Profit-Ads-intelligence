@@ -85,6 +85,9 @@ class Tenant(Base, TimestampMixin):
     suspended_reason = Column(Text, nullable=True)
     suspended_at = Column(DateTime, nullable=True)
 
+    # Shared secret that store webhooks (WooCommerce / Shopify / custom sites) must present. Stored encrypted.
+    webhook_secret = Column(Text, nullable=True)
+
     memberships = relationship("Membership", back_populates="tenant", cascade="all, delete-orphan")
 
 

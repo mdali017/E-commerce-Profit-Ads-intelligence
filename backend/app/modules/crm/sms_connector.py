@@ -3,6 +3,8 @@ import uuid
 import httpx
 from typing import Dict, Any, Optional
 
+from app.core.config import settings
+
 
 class BaseSMSConnector:
     """Base interface for local Bangladeshi SMS Gateways."""
@@ -55,6 +57,16 @@ class SimulatedBDGateway(BaseSMSConnector):
         api_key: str,
         api_url: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if not settings.mock_integrations_allowed:
+            # Never pretend a message was delivered in production.
+            return {
+                "success": False,
+                "status": "failed",
+                "provider_ref": None,
+                "sms_count": 1,
+                "error": "No real SMS gateway is configured for this workspace. Connect Elitbuzz, Greenweb or SSL Wireless in CRM settings.",
+            }
+
         # Clean phone
         clean_phone = recipient_phone.replace("+88", "").replace("-", "").strip()
         if len(clean_phone) != 11 or not clean_phone.startswith("01"):

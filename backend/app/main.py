@@ -13,7 +13,7 @@ from app.modules.ads.tasks import ads_background_sync_loop
 from app.modules.couriers.migrations import ensure_courier_schema
 from app.modules.couriers.tasks import courier_background_sync_loop
 from app.modules.finance.migrations import ensure_finance_schema
-from app.modules.orders.migrations import ensure_orders_schema
+from app.modules.orders.migrations import ensure_orders_schema, ensure_tenant_webhook_secret_column
 from app.modules.superadmin.migrations import ensure_superadmin_schema
 
 # Import all module models so Base.metadata knows about them
@@ -52,6 +52,7 @@ async def lifespan(app: FastAPI):
     await ensure_courier_schema(engine)
     await ensure_superadmin_schema(engine)
     await ensure_orders_schema(engine)
+    await ensure_tenant_webhook_secret_column(engine)
     await ensure_finance_schema(engine)
 
     # Start periodic courier polling, Pathao token refresh & Meta ad spend refresh
@@ -76,27 +77,35 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Multi-tenant E-commerce Profit & Ads Intelligence SaaS Platform Backend",
-    openapi_url=f"{settings.API_V1_STR}/openapi.json",
-    docs_url=f"{settings.API_V1_STR}/docs",
-    redoc_url=f"{settings.API_V1_STR}/redoc",
+    openapi_url=None if settings.is_production else f"{settings.API_V1_STR}/openapi.json",
+    docs_url=None if settings.is_production else f"{settings.API_V1_STR}/docs",
+    redoc_url=None if settings.is_production else f"{settings.API_V1_STR}/redoc",
     lifespan=lifespan,
 )
 
 # Set up CORS
 cors_origins = list(settings.BACKEND_CORS_ORIGINS) if settings.BACKEND_CORS_ORIGINS else []
-for default_origin in [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "http://localhost:3001",
-    "http://127.0.0.1:3001",
-]:
-    if default_origin not in cors_origins:
-        cors_origins.append(default_origin)
+if settings.is_production:
+    # Production: only the origins listed in BACKEND_CORS_ORIGINS (plus FRONTEND_URL). No localhost, no wildcards.
+    frontend_origin = settings.FRONTEND_URL.rstrip("/")
+    if frontend_origin and frontend_origin not in cors_origins:
+        cors_origins.append(frontend_origin)
+    cors_origin_regex = None
+else:
+    for default_origin in [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
+    ]:
+        if default_origin not in cors_origins:
+            cors_origins.append(default_origin)
+    cors_origin_regex = r"^https?://(localhost|127\.0\.0\.1|.*\.vercel\.app)(:[0-9]+)?$"
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.vercel\.app)(:[0-9]+)?$",
+    allow_origin_regex=cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -134,7 +143,6 @@ async def health_check(db: AsyncSession = Depends(get_db)):
 
 
 # Include Module Routers under API v1
-api_v1 = FastAPI()
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(workspaces_router, prefix=settings.API_V1_STR)
 app.include_router(products_router, prefix=settings.API_V1_STR)

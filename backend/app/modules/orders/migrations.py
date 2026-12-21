@@ -42,3 +42,16 @@ async def ensure_orders_schema(engine: AsyncEngine) -> None:
                                 f"ADD COLUMN {col_name} {sqlite_type}"
                             )
                         )
+
+
+async def ensure_tenant_webhook_secret_column(engine: AsyncEngine) -> None:
+    """Idempotently adds `tenants.webhook_secret` (shared secret for incoming store webhooks)."""
+    if engine.dialect.name == "postgresql":
+        async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS webhook_secret TEXT"))
+    else:
+        async with engine.begin() as conn:
+            res = await conn.execute(text("PRAGMA table_info(tenants)"))
+            existing = {row[1] for row in res.fetchall()}
+            if existing and "webhook_secret" not in existing:
+                await conn.execute(text("ALTER TABLE tenants ADD COLUMN webhook_secret TEXT"))
