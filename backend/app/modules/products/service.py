@@ -212,6 +212,9 @@ class ProductService:
                 selectinload(Product.variants),
                 selectinload(Product.cost_history),
             )
+            # Re-read variants & cost history from the database even if this session already loaded the product,
+            # otherwise the response right after a cost update / variant add shows stale lists.
+            .execution_options(populate_existing=True)
         )
         product = result.scalars().first()
         if not product:

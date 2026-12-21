@@ -9,12 +9,16 @@ if sys.platform == "win32":
 
 import httpx
 from app.main import app
+from app.core.database import engine, Base
 
 
 async def test_analytics_and_ai_engine():
     print("\n" + "=" * 65)
     print("STARTING UNIT 8 EXECUTIVE DASHBOARD & AI INSIGHTS TEST ON NEON DB...")
     print("=" * 65)
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -89,7 +93,7 @@ async def test_analytics_and_ai_engine():
             json={
                 "account_id": f"act_exec_{uid}",
                 "name": "Primary Meta Scaling Account",
-                "access_token": "EAAX_SIMULATED_TEST_TOKEN",
+                "access_token": "mock_EAAX_SIMULATED_TEST_TOKEN",
                 "currency": "BDT",
                 "timezone_name": "Asia/Dhaka",
                 "is_primary": True,
