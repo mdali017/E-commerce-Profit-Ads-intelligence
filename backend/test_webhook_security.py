@@ -138,7 +138,92 @@ def test_production_config_guard():
     assert dev.mock_integrations_allowed is True
 
 
+
+
+async def _courier_run():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await ensure_tenant_webhook_secret_column(engine)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        uid = uuid.uuid4().hex[:6]
+        s = await client.post(
+            "/api/v1/auth/signup",
+            json={"email": f"cw_{uid}@profitpulse.com", "password": "StrongPass!123", "full_name": "Courier Sec"},
+        )
+        tenant_id = s.json()["active_tenant_id"]
+        headers = {"Authorization": f"Bearer {s.json()['access_token']}", "X-Tenant-ID": tenant_id}
+        secret = (await client.get("/api/v1/orders/webhook/config", headers=headers)).json()["webhook_secret"]
+        body = {"consignment_id": f"NOPE-{uid}", "status": "delivered"}
+
+        for prov in ("steadfast", "pathao", "ecourier"):
+            # global (tenant-less) URL is refused
+            r = await client.post(f"/api/v1/couriers/webhook/{prov}", json=body)
+            assert r.status_code == 400, (prov, r.status_code, r.text)
+            # tenant URL without a secret is refused
+            r = await client.post(f"/api/v1/couriers/webhook/{prov}/{tenant_id}", json=body)
+            assert r.status_code == 401, (prov, r.status_code, r.text)
+            r = await client.post(f"/api/v1/couriers/webhook/{prov}/{tenant_id}?token=wrong", json=body)
+            assert r.status_code == 401, (prov, r.status_code, r.text)
+            # with the workspace secret it is accepted (no matching parcel -> ignored, not an error)
+            r = await client.post(f"/api/v1/couriers/webhook/{prov}/{tenant_id}?token={secret}", json=body)
+            assert r.status_code == 200, (prov, r.status_code, r.text)
+
+
+def test_courier_webhook_security():
+    asyncio.run(_courier_run())
+
+
+async def _limits_and_jobs_run():
+    from app.core import rate_limit as rl
+    rl.reset_all()
+    await _ensure()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        uid = uuid.uuid4().hex[:6]
+        email = f"rl_{uid}@profitpulse.com"
+        s = await client.post("/api/v1/auth/signup", json={"email": email, "password": "StrongPass!123", "full_name": "RL"})
+        assert s.status_code == 201, s.text
+        # 8 wrong passwords -> still 401, the 9th attempt is locked (even with the right password)
+        for _ in range(8):
+            r = await client.post("/api/v1/auth/login", json={"email": email, "password": "wrong-password"})
+            assert r.status_code == 401, r.text
+        r = await client.post("/api/v1/auth/login", json={"email": email, "password": "StrongPass!123"})
+        assert r.status_code == 429, r.text
+        assert "Retry-After" in r.headers
+
+        # a different account is not affected
+        email2 = f"rl2_{uid}@profitpulse.com"
+        s2 = await client.post("/api/v1/auth/signup", json={"email": email2, "password": "StrongPass!123", "full_name": "RL2"})
+        assert s2.status_code == 201
+        r = await client.post("/api/v1/auth/login", json={"email": email2, "password": "StrongPass!123"})
+        assert r.status_code == 200, r.text
+
+        # jobs are private to the workspace that started them
+        owner2 = {"Authorization": f"Bearer {s2.json()['access_token']}", "X-Tenant-ID": s2.json()["active_tenant_id"]}
+        job = await client.post("/api/v1/jobs/trigger/cogs-backfill", headers=owner2)
+        assert job.status_code == 202, job.text
+        job_id = job.json()["job_id"]
+        assert (await client.get(f"/api/v1/jobs/{job_id}", headers=owner2)).status_code == 200
+        login1 = await client.post("/api/v1/auth/signup", json={"email": f"rl3_{uid}@profitpulse.com", "password": "StrongPass!123", "full_name": "RL3"})
+        other = {"Authorization": f"Bearer {login1.json()['access_token']}", "X-Tenant-ID": login1.json()["active_tenant_id"]}
+        assert (await client.get(f"/api/v1/jobs/{job_id}", headers=other)).status_code == 404
+    rl.reset_all()
+
+
+async def _ensure():
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await ensure_tenant_webhook_secret_column(engine)
+
+
+def test_rate_limit_and_job_isolation():
+    asyncio.run(_limits_and_jobs_run())
+
+
 if __name__ == "__main__":
     test_webhook_security()
     test_production_config_guard()
+    test_courier_webhook_security()
+    test_rate_limit_and_job_isolation()
     print("ALL WEBHOOK SECURITY TESTS PASSED")

@@ -9,6 +9,7 @@ import {
 } from "@/types";
 import { couriersApi } from "@/lib/couriers";
 import { authStorage } from "@/lib/auth";
+import { useWebhookSecret, withWebhookToken } from "@/lib/useWebhookSecret";
 import {
   X,
   Check,
@@ -43,6 +44,7 @@ export function ConfigureCourierModal({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [publicWebhookOrigin, setPublicWebhookOrigin] = useState("");
   const [activeTenantId, setActiveTenantId] = useState<string | null>(null);
+  const workspaceWebhookSecret = useWebhookSecret(isOpen);
 
   // Common Form State
   const [apiKey, setApiKey] = useState("");
@@ -134,7 +136,7 @@ export function ConfigureCourierModal({
       : `${cleanOverride}/api/v1`
     : apiBase;
   const tenantSuffix = activeTenantId ? `/${activeTenantId}` : "";
-  const webhookUrl = `${effectiveApiBase}/couriers/webhook/${activeTab}${tenantSuffix}`;
+  const webhookUrl = withWebhookToken(`${effectiveApiBase}/couriers/webhook/${activeTab}${tenantSuffix}`, workspaceWebhookSecret);
   const isLocalWebhook =
     webhookUrl.includes("127.0.0.1") || webhookUrl.includes("localhost");
 

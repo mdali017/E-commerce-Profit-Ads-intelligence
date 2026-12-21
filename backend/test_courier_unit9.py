@@ -59,6 +59,9 @@ async def run_unit9_courier_tests():
         assert ws_res.status_code == 200
         tenant_id = ws_res.json()[0]["tenant_id"]
         headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenant_id}
+        _wh = await client.get("/api/v1/orders/webhook/config", headers=headers)
+        assert _wh.status_code == 200, _wh.text
+        wh_token = _wh.json()["webhook_secret"]
         print(f"2. Workspace Initialized: ID={tenant_id}")
 
         # 3. Credential Encryption + Masking + Secret Preservation
@@ -270,7 +273,7 @@ async def run_unit9_courier_tests():
         for idx, cid in enumerate(stdf_cids[:2]):
             cod_val = "1260.00" if idx == 0 else "1560.00"
             wh = await client.post(
-                "/api/v1/couriers/webhook/steadfast",
+                f"/api/v1/couriers/webhook/steadfast/{tenant_id}?token={wh_token}",
                 json={"consignment_id": cid, "status": "delivered", "cod_amount": cod_val},
             )
             assert wh.status_code == 200 and wh.json()["new_status"] == "delivered"
@@ -305,7 +308,7 @@ async def run_unit9_courier_tests():
 
         # Invalid signature MUST return 401
         bad_sig = await client.post(
-            "/api/v1/couriers/webhook/pathao",
+            f"/api/v1/couriers/webhook/pathao/{tenant_id}",
             content=pth_payload_bytes,
             headers={"Content-Type": "application/json", "X-PATHAO-Signature": "bad_sig_value"},
         )
@@ -314,7 +317,7 @@ async def run_unit9_courier_tests():
         # Valid HMAC-SHA256 signature returns 200
         valid_hmac = hmac.new(pathao_wh_secret.encode("utf-8"), pth_payload_bytes, hashlib.sha256).hexdigest()
         good_sig = await client.post(
-            "/api/v1/couriers/webhook/pathao",
+            f"/api/v1/couriers/webhook/pathao/{tenant_id}",
             content=pth_payload_bytes,
             headers={"Content-Type": "application/json", "X-PATHAO-Signature": valid_hmac},
         )
@@ -350,7 +353,7 @@ async def run_unit9_courier_tests():
 
         # Deliver eCourier Shipment 1 via webhook
         ecr_wh = await client.post(
-            "/api/v1/couriers/webhook/ecourier",
+            f"/api/v1/couriers/webhook/ecourier/{tenant_id}?token={wh_token}",
             json={"consignment_id": ecr_ship1["consignment_id"], "status": "Delivered", "collected_amount": "1460.00"},
         )
         assert ecr_wh.status_code == 200 and ecr_wh.json()["new_status"] == "delivered"

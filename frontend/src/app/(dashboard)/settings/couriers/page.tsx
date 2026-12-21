@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { couriersApi } from "@/lib/couriers";
 import { authStorage } from "@/lib/auth";
+import { useWebhookSecret, withWebhookToken } from "@/lib/useWebhookSecret";
 import { CourierCredential, CourierProvider, SteadfastBalance } from "@/types";
 import { ConfigureCourierModal } from "@/components/couriers/ConfigureCourierModal";
 import {
@@ -82,6 +83,7 @@ export default function CourierSettingsPage() {
   const [polling, setPolling] = useState(false);
   const [pollResult, setPollResult] = useState<string | null>(null);
   const [activeTenantId, setActiveTenantId] = useState<string | null>(null);
+  const webhookSecret = useWebhookSecret();
   const [publicWebhookOrigin, setPublicWebhookOrigin] = useState("");
 
   const apiBase = (
@@ -124,7 +126,7 @@ export default function CourierSettingsPage() {
 
   const handleCopyWebhook = (provider: CourierProvider) => {
     const tenantSuffix = activeTenantId ? `/${activeTenantId}` : "";
-    const url = `${effectiveApiBase}/couriers/webhook/${provider}${tenantSuffix}`;
+    const url = withWebhookToken(`${effectiveApiBase}/couriers/webhook/${provider}${tenantSuffix}`, webhookSecret);
     navigator.clipboard.writeText(url);
     setCopiedProvider(provider);
     setTimeout(() => setCopiedProvider(null), 2000);
@@ -294,7 +296,7 @@ export default function CourierSettingsPage() {
         {PROVIDERS.map((meta) => {
           const cred = credentials.find((c) => c.provider === meta.provider);
           const tenantSuffix = (cred?.tenant_id || activeTenantId) ? `/${cred?.tenant_id || activeTenantId}` : "";
-          const webhookUrl = `${effectiveApiBase}/couriers/webhook/${meta.provider}${tenantSuffix}`;
+          const webhookUrl = withWebhookToken(`${effectiveApiBase}/couriers/webhook/${meta.provider}${tenantSuffix}`, webhookSecret);
 
           return (
             <div

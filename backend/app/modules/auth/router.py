@@ -1,9 +1,10 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core import rate_limit
 from app.modules.auth.schemas import (
     AuthActionResponse,
     AuthMeResponse,
@@ -26,10 +27,11 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 def _extract_client_ip(request: Request) -> Optional[str]:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else None
+    return rate_limit.get_client_ip(request)
+
+
+LOGIN_FAIL_LIMIT = 8          # wrong passwords allowed per email ...
+LOGIN_FAIL_WINDOW = 15 * 60   # ... within this many seconds
 
 
 async def _build_auth_me_response(
@@ -65,16 +67,39 @@ async def _build_auth_me_response(
     )
 
 
-@router.post("/signup", response_model=Token, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/signup",
+    response_model=Token,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit.rate_limit("signup", 20, 3600))],
+)
 async def signup(user_in: UserCreate, db: AsyncSession = Depends(get_db)):
     """Register a new user and automatically provision their default workspace."""
     return await AuthService.register_user(db, user_in)
 
 
-@router.post("/login", response_model=Token)
+@router.post(
+    "/login",
+    response_model=Token,
+    dependencies=[Depends(rate_limit.rate_limit("login", 30, 300))],
+)
 async def login(login_data: UserLogin, db: AsyncSession = Depends(get_db)):
-    """Authenticate a user with email and password."""
-    return await AuthService.authenticate(db, login_data)
+    """Authenticate a user with email and password (locked for 15 min after 8 wrong passwords)."""
+    fail_key = f"login-fail:{login_data.email.strip().lower()}"
+    if rate_limit.too_many(fail_key, LOGIN_FAIL_LIMIT, LOGIN_FAIL_WINDOW):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-in attempts. Please wait 15 minutes or reset your password.",
+            headers={"Retry-After": str(LOGIN_FAIL_WINDOW)},
+        )
+    try:
+        result = await AuthService.authenticate(db, login_data)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            rate_limit.record_hit(fail_key, LOGIN_FAIL_WINDOW)
+        raise
+    rate_limit.clear(fail_key)
+    return result
 
 
 @router.get("/me", response_model=AuthMeResponse)
@@ -109,7 +134,11 @@ async def change_password(
     return await AuthService.change_password(db, current_user, payload)
 
 
-@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    dependencies=[Depends(rate_limit.rate_limit("forgot-password", 10, 3600))],
+)
 async def forgot_password(
     payload: ForgotPasswordRequest,
     request: Request,

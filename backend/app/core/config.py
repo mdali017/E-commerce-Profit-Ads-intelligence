@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # Unset = allowed in development, always OFF in production.
     ALLOW_MOCK_INTEGRATIONS: Optional[bool] = None
 
+    # Rate limiting & proxy trust
+    RATE_LIMIT_ENABLED: bool = True
+    # Only set True when the API sits behind your own reverse proxy / platform router that sets X-Forwarded-For.
+    TRUST_PROXY_HEADERS: bool = False
+
     # CORS
     BACKEND_CORS_ORIGINS: List[str] = [
         "http://localhost:3000",

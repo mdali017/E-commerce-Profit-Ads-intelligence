@@ -72,7 +72,12 @@ async def get_job_status(
 ):
     """Checks progress, execution state, and output payload of a background job."""
     job = await job_manager.get_job(job_id)
-    if not job:
+    job_tenant = (job or {}).get("metadata", {}).get("tenant_id")
+    allowed = bool(job) and (
+        job_tenant == context.tenant_id
+        or (job_tenant is None and getattr(context.user, "is_superuser", False))
+    )
+    if not allowed:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Job '{job_id}' not found.",

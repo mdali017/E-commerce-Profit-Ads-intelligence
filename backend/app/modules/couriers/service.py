@@ -1936,6 +1936,7 @@ class CourierService:
         headers: Optional[Dict[str, str]] = None,
         raw_body: Optional[bytes] = None,
         tenant_id: Optional[str] = None,
+        already_authorized: bool = False,
     ) -> Dict[str, Any]:
         """
         Universal webhook processor for Steadfast, Pathao, and eCourier.
@@ -1944,7 +1945,7 @@ class CourierService:
         """
         event_name = str(payload.get("event") or "").strip().lower()
         if event_name == "webhook_integration":
-            if tenant_id:
+            if tenant_id and not already_authorized:
                 cred = await cls.get_optional_credential(db, tenant_id, provider)
                 cls._verify_webhook_headers(provider, cred, headers, raw_body)
             return {"status": "success", "message": "Webhook integration verified."}
@@ -1992,7 +1993,8 @@ class CourierService:
             return {"status": "ignored", "reason": f"No shipment matched for CID: {consignment_id}"}
 
         cred = await cls.get_optional_credential(db, target_tenant_id, provider)
-        cls._verify_webhook_headers(provider, cred, headers, raw_body)
+        if not already_authorized:
+            cls._verify_webhook_headers(provider, cred, headers, raw_body)
 
         new_canonical = cls.map_status(provider, raw_status)
         collected_amt = None

@@ -1,9 +1,10 @@
 import json
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.webhook_auth import authenticate_webhook
 from app.core.dependencies import (
     get_tenant_context,
     require_roles,
@@ -646,6 +647,59 @@ async def update_settlement(
 # ==========================================
 # Realtime Webhook Listeners
 # ==========================================
+async def _authorize_courier_webhook(
+    db: AsyncSession,
+    provider: CourierProvider,
+    tenant_id: Optional[str],
+    request: Request,
+    raw_body: bytes,
+) -> None:
+    """
+    Courier callbacks must name their workspace and prove they are allowed to write to it, either with
+    the workspace webhook secret (`?token=` / X-Webhook-Secret) or with the courier's own configured
+    webhook secret (Pathao signature, Bearer token). Unsigned calls are always rejected.
+    """
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Use your workspace-specific webhook URL (it ends with your workspace id).",
+        )
+    try:
+        await authenticate_webhook(db, tenant_id, request, raw_body)
+        return
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_401_UNAUTHORIZED:
+            raise
+
+    cred = await CourierService.get_optional_credential(db, tenant_id, provider)
+    if not cred or not cred.webhook_secret:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing webhook secret. Copy the latest webhook URL from courier settings.",
+        )
+    CourierService._verify_webhook_headers(provider, cred, dict(request.headers), raw_body)
+
+
+async def _handle_courier_webhook(
+    request: Request, db: AsyncSession, provider: CourierProvider, tenant_id: Optional[str]
+):
+    raw_body = await request.body()
+    await _authorize_courier_webhook(db, provider, tenant_id, request, raw_body)
+    try:
+        payload: Dict[str, Any] = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload.")
+    return await CourierService.process_courier_webhook(
+        db,
+        provider,
+        payload,
+        headers=dict(request.headers),
+        raw_body=raw_body,
+        tenant_id=tenant_id,
+        already_authorized=True,
+    )
+
+
 @router.post(
     "/webhook/steadfast",
     summary="Steadfast Realtime Webhook Ingestion",
@@ -660,16 +714,7 @@ async def steadfast_webhook(
     db: AsyncSession = Depends(get_db),
 ):
     """Listens for Steadfast parcel status updates (Delivered, Returned, In Transit)."""
-    raw_body = await request.body()
-    payload: Dict[str, Any] = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    return await CourierService.process_courier_webhook(
-        db,
-        CourierProvider.STEADFAST,
-        payload,
-        headers=dict(request.headers),
-        raw_body=raw_body,
-        tenant_id=tenant_id,
-    )
+    return await _handle_courier_webhook(request, db, CourierProvider.STEADFAST, tenant_id)
 
 
 @router.post(
@@ -686,16 +731,7 @@ async def pathao_webhook(
     db: AsyncSession = Depends(get_db),
 ):
     """Listens for Pathao parcel status updates with X-PATHAO-Signature verification."""
-    raw_body = await request.body()
-    payload: Dict[str, Any] = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    return await CourierService.process_courier_webhook(
-        db,
-        CourierProvider.PATHAO,
-        payload,
-        headers=dict(request.headers),
-        raw_body=raw_body,
-        tenant_id=tenant_id,
-    )
+    return await _handle_courier_webhook(request, db, CourierProvider.PATHAO, tenant_id)
 
 
 @router.post(
@@ -712,13 +748,4 @@ async def ecourier_webhook(
     db: AsyncSession = Depends(get_db),
 ):
     """Listens for eCourier status callbacks (whitelisted via eCourier support)."""
-    raw_body = await request.body()
-    payload: Dict[str, Any] = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    return await CourierService.process_courier_webhook(
-        db,
-        CourierProvider.ECOURIER,
-        payload,
-        headers=dict(request.headers),
-        raw_body=raw_body,
-        tenant_id=tenant_id,
-    )
+    return await _handle_courier_webhook(request, db, CourierProvider.ECOURIER, tenant_id)

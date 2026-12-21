@@ -46,6 +46,9 @@ async def test_courier_module():
             "Authorization": f"Bearer {owner_token}",
             "X-Tenant-ID": tenant_id,
         }
+        _wh = await client.get("/api/v1/orders/webhook/config", headers=headers)
+        assert _wh.status_code == 200, _wh.text
+        wh_token = _wh.json()["webhook_secret"]
         print(f"1. Workspace Configured: ID={tenant_id}")
 
         # 3. Configure Courier Credentials (Steadfast & Pathao)
@@ -143,7 +146,7 @@ async def test_courier_module():
 
         # 7. Realtime Steadfast Webhook: Order Delivered
         stdf_webhook_res = await client.post(
-            "/api/v1/couriers/webhook/steadfast",
+            f"/api/v1/couriers/webhook/steadfast/{tenant_id}?token={wh_token}",
             json={
                 "consignment_id": cid1,
                 "invoice": order1["order_number"],
@@ -197,7 +200,7 @@ async def test_courier_module():
 
         # Pathao Webhook: Return
         pth_webhook_res = await client.post(
-            "/api/v1/couriers/webhook/pathao",
+            f"/api/v1/couriers/webhook/pathao/{tenant_id}?token={wh_token}",
             json={
                 "consignment_id": cid2,
                 "status": "returned",
