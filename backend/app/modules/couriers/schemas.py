@@ -214,7 +214,7 @@ class FraudCheckResponse(BaseModel):
     total_cancelled: int
     fraud_reports: int
     success_rate: float
-    risk_level: str  # "low", "medium", "high", "no_history"
+    risk_level: str  # "low", "medium", "high", "no_history", "unavailable"
     internal_total_orders: int = 0
     internal_delivered_orders: int = 0
     internal_returned_orders: int = 0

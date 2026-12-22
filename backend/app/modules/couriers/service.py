@@ -9,6 +9,7 @@ from sqlalchemy import select, func, and_, or_, case
 from sqlalchemy.orm import selectinload, noload
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
+from app.core.config import settings
 
 from app.modules.couriers.models import (
     CourierCredential,
@@ -300,6 +301,12 @@ class CourierService:
         cred = res.scalars().first()
 
         if not cred:
+            if not settings.mock_integrations_allowed:
+                # Production: never invent a placeholder credential. The merchant must connect a real courier.
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="কোনো courier connect করা নেই। আগে Courier API connect করুন।",
+                )
             target_provider = provider or CourierProvider.STEADFAST
             cred = CourierCredential(
                 tenant_id=tenant_id,
@@ -2126,7 +2133,21 @@ class CourierService:
         reports = ext["fraud_reports"]
         rate = ext["success_rate"]
 
-        if total_p == 0 and internal_total == 0:
+        if ext.get("source") == "unavailable":
+            # No live Steadfast data: judge only from this store's own orders, and say so.
+            if internal_total == 0:
+                risk = "unavailable"
+                summary = "Steadfast connect করা নেই, তাই এই গ্রাহকের ডেলিভারি ইতিহাস দেখা যাচ্ছে না।"
+            elif internal_returned >= 2 and internal_delivered == 0:
+                risk = "high"
+                summary = f"আপনার স্টোরে এই গ্রাহকের {internal_returned}টি অর্ডার ফেরত বা বাতিল হয়েছে, একটিও পৌঁছায়নি।"
+            elif internal_returned > 0:
+                risk = "medium"
+                summary = f"আপনার স্টোরে {internal_total}টি অর্ডারের মধ্যে {internal_returned}টি ফেরত বা বাতিল হয়েছে।"
+            else:
+                risk = "low"
+                summary = f"আপনার স্টোরে {internal_total}টি অর্ডার, {internal_delivered}টি পৌঁছেছে।"
+        elif total_p == 0 and internal_total == 0:
             risk = "no_history"
             summary = "New customer — no prior Steadfast or store delivery history."
         elif reports > 0 or (total_p >= 3 and rate < 55.0) or (internal_returned >= 2 and internal_delivered == 0):

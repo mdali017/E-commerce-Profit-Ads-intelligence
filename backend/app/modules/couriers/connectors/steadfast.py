@@ -5,6 +5,7 @@ import httpx
 from decimal import Decimal
 from typing import Dict, Any, Optional, List
 
+from app.core.config import settings
 from app.modules.couriers.connectors.base import BaseCourierConnector
 from app.modules.couriers.crypto import decrypt_secret
 from app.modules.couriers.models import CourierCredential, ShipmentStatus
@@ -306,7 +307,20 @@ class SteadfastConnector(BaseCourierConnector):
                             "source": "steadfast_live",
                         }
             except Exception as e:
-                logger.warning(f"Steadfast fraud_check failed, using deterministic fallback: {e}")
+                logger.warning(f"Steadfast fraud_check request failed: {e}")
+
+        # Without a working Steadfast connection we do NOT know the customer's real history.
+        # Simulated numbers are only allowed in local development/mock mode; in production
+        # report "unavailable" so nobody acts on invented data.
+        if not settings.mock_integrations_allowed:
+            return {
+                "total_parcels": 0,
+                "total_delivered": 0,
+                "total_cancelled": 0,
+                "fraud_reports": 0,
+                "success_rate": 0.0,
+                "source": "unavailable",
+            }
 
         # Deterministic simulation for mock/demo mode based on phone suffix
         clean_digits = "".join(c for c in phone if c.isdigit())

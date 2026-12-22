@@ -65,6 +65,20 @@ export function FraudCheckBadge({
 
   if (!data) return null;
 
+  // No live Steadfast history: never show numbers. In tight spaces (tables) show nothing at all.
+  if (data.risk_level === "unavailable") {
+    if (compact) return null;
+    return (
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-2 font-bold">
+          <UserCheck className="w-4 h-4 shrink-0" />
+          <span>Customer Reliability: এখনো জানা যায়নি</span>
+        </div>
+        <p className="mt-1.5 text-[11px] opacity-90">{data.summary}</p>
+      </div>
+    );
+  }
+
   const badgeStyles = {
     low: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60",
     medium:
@@ -72,7 +86,7 @@ export function FraudCheckBadge({
     high: "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60",
     no_history:
       "bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:border-slate-700",
-  }[data.risk_level];
+  }[data.risk_level as "low" | "medium" | "high" | "no_history"];
 
   const Icon =
     data.risk_level === "low"

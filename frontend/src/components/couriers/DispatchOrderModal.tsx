@@ -1,6 +1,7 @@
 "use client";
 
 import { backdropClose } from "@/lib/modal";
+import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
 import {
   Order,
@@ -45,8 +46,10 @@ export function DispatchOrderModal({
   const primaryOrder = orders[0] || null;
 
   const [credentials, setCredentials] = useState<CourierCredential[]>([]);
+  const [credsLoaded, setCredsLoaded] = useState(false);
   const [provider, setProvider] = useState<CourierProvider>("steadfast");
   const userPickedProviderRef = useRef(false);
+  const selectedProviderConnected = credentials.some((c) => c.provider === provider && c.is_active);
   const [codAmount, setCodAmount] = useState<string>("0");
   const [notes, setNotes] = useState<string>("");
   const [weight, setWeight] = useState<string>("0.5");
@@ -82,6 +85,7 @@ export function DispatchOrderModal({
     if (!isOpen) return;
     let active = true;
     userPickedProviderRef.current = false;
+    setCredsLoaded(false);
     setError(null);
     setBulkResult(null);
     setPriceEstimate(null);
@@ -94,6 +98,7 @@ export function DispatchOrderModal({
       .then((creds) => {
         if (!active) return;
         setCredentials(creds);
+        setCredsLoaded(true);
         const def = creds.find((c) => c.is_default && c.is_active);
         if (
           !userPickedProviderRef.current &&
@@ -103,7 +108,9 @@ export function DispatchOrderModal({
           setProvider(def.provider);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setCredsLoaded(true);
+      });
     return () => {
       active = false;
     };
@@ -413,7 +420,7 @@ export function DispatchOrderModal({
                                 : "bg-slate-100 text-slate-500 dark:bg-slate-800"
                             }`}
                           >
-                            {cred ? (cred.is_sandbox ? "SANDBOX" : "READY") : "DEMO"}
+                            {cred ? (cred.is_sandbox ? "SANDBOX" : "READY") : "Connect করুন"}
                           </span>
                         </div>
                         <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-1">
@@ -424,6 +431,18 @@ export function DispatchOrderModal({
                   })}
                 </div>
               </div>
+
+              {credsLoaded && !selectedProviderConnected && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-[11px] text-amber-900 dark:text-amber-200">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    {provider.toUpperCase()} এখনো connect করা নেই, তাই parcel বুক করা যাবে না।{" "}
+                    <Link href="/settings/couriers" className="font-bold underline">
+                      Courier API connect করুন
+                    </Link>
+                  </span>
+                </div>
+              )}
 
               {/* Pathao Cascading Locations & Price Preview */}
               {!isBulk && provider === "pathao" && (
@@ -655,8 +674,8 @@ export function DispatchOrderModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
-                  className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 flex items-center gap-1.5 shadow-md shadow-indigo-500/20 disabled:opacity-50"
+                  disabled={submitting || !credsLoaded || !selectedProviderConnected}
+                  className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 disabled:cursor-not-allowed hover:bg-indigo-700 flex items-center gap-1.5 shadow-md shadow-indigo-500/20 disabled:opacity-50"
                 >
                   {submitting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />

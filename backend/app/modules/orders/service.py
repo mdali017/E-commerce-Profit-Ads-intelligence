@@ -129,6 +129,28 @@ class OrderService:
                             if unit_hnd == Decimal("0.00"):
                                 unit_hnd = pm.handling_cost
 
+            # Last resort when there is no SKU/ID match: same product name in the catalog
+            # (this is also how the later cost backfill matches), preferring one that has a cost.
+            if unit_cost is None and matched_prod_id is None and item_in.product_name:
+                name_match = await db.execute(
+                    select(Product)
+                    .where(
+                        Product.tenant_id == tenant_id,
+                        func.lower(Product.name) == item_in.product_name.strip().lower(),
+                    )
+                    .order_by(Product.cost_price.is_(None), Product.created_at)
+                    .limit(1)
+                )
+                nm = name_match.scalars().first()
+                if nm:
+                    matched_prod_id = nm.id
+                    if nm.cost_price is not None:
+                        unit_cost = nm.cost_price
+                    if unit_pkg == Decimal("0.00") and nm.packaging_cost is not None:
+                        unit_pkg = nm.packaging_cost
+                    if unit_hnd == Decimal("0.00") and nm.handling_cost is not None:
+                        unit_hnd = nm.handling_cost
+
             qty = item_in.quantity
             item_total_price = unit_price * qty
             item_total_cost = (unit_cost * qty) if unit_cost is not None else Decimal("0.00")
@@ -298,6 +320,28 @@ class OrderService:
                                 unit_hnd = pm.handling_cost
 
             # Calculate item totals
+            # Last resort when there is no SKU/ID match: same product name in the catalog
+            # (this is also how the later cost backfill matches), preferring one that has a cost.
+            if unit_cost is None and matched_prod_id is None and item_in.product_name:
+                name_match = await db.execute(
+                    select(Product)
+                    .where(
+                        Product.tenant_id == tenant_id,
+                        func.lower(Product.name) == item_in.product_name.strip().lower(),
+                    )
+                    .order_by(Product.cost_price.is_(None), Product.created_at)
+                    .limit(1)
+                )
+                nm = name_match.scalars().first()
+                if nm:
+                    matched_prod_id = nm.id
+                    if nm.cost_price is not None:
+                        unit_cost = nm.cost_price
+                    if unit_pkg == Decimal("0.00") and nm.packaging_cost is not None:
+                        unit_pkg = nm.packaging_cost
+                    if unit_hnd == Decimal("0.00") and nm.handling_cost is not None:
+                        unit_hnd = nm.handling_cost
+
             qty = item_in.quantity
             item_total_price = unit_price * qty
             item_total_cost = (unit_cost * qty) if unit_cost is not None else Decimal("0.00")

@@ -144,7 +144,17 @@ class WooCommerceConnector:
 
         for item in line_items_data:
             item_name = item.get("name") or "Unnamed Product"
-            item_sku = item.get("sku") or None
+            item_sku = (str(item.get("sku") or "").strip()) or None
+            if not item_sku:
+                # Products without a SKU in WooCommerce are saved in our catalog as "WC-<product id>"
+                # (variations as "WC-<product id>-V<variation id>"). Use the same code here so the
+                # order item finds its catalog product and gets its cost price.
+                wc_product_id = item.get("product_id")
+                wc_variation_id = item.get("variation_id")
+                if wc_product_id and wc_variation_id:
+                    item_sku = f"WC-{wc_product_id}-V{wc_variation_id}"
+                elif wc_product_id:
+                    item_sku = f"WC-{wc_product_id}"
             qty = max(1, int(item.get("quantity") or 1))
             # WooCommerce's "price" already has the coupon taken off; "subtotal" is before it
             if item.get("subtotal") not in (None, ""):

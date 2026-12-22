@@ -655,7 +655,7 @@ export interface FraudCheckResult {
   total_cancelled: number;
   fraud_reports: number;
   success_rate: number;
-  risk_level: "low" | "medium" | "high" | "no_history";
+  risk_level: "low" | "medium" | "high" | "no_history" | "unavailable";
   internal_total_orders: number;
   internal_delivered_orders: number;
   internal_returned_orders: number;
