@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
+import { authStorage } from "@/lib/auth";
 import {
   Order,
   OrderDetail,
@@ -119,7 +120,7 @@ export default function OrdersPage() {
     if (!silent && orders.length === 0) setLoading(true);
     setIsRefreshing(true);
     setError(null);
-    const cacheKey = `profitpulse_orders_${selectedStatus}_${sourceFilter}`;
+    const cacheKey = `profitpulse_orders_${authStorage.getActiveTenantId() ?? "none"}_${selectedStatus}_${sourceFilter}`;
     try {
       const [pageData, kpisData] = await Promise.all([
         ordersApi.getOrdersPage({
@@ -165,7 +166,7 @@ export default function OrdersPage() {
   // Initial and reactive load with instant SWR hydration
   useEffect(() => {
     currentViewRef.current = view;
-    const cacheKey = `profitpulse_orders_${selectedStatus}_${sourceFilter}`;
+    const cacheKey = `profitpulse_orders_${authStorage.getActiveTenantId() ?? "none"}_${selectedStatus}_${sourceFilter}`;
     const cached = getSessionCache<OrdersCacheData>(cacheKey);
     if (cached?.total !== undefined && !debouncedSearch && page === 1 && pageSize === DEFAULT_PAGE_SIZE) {
       setOrders(cached.orders);
@@ -456,7 +457,11 @@ export default function OrdersPage() {
                     : "bg-slate-100 dark:bg-slate-800 text-slate-500"
                 }`}
               >
-                {count}
+                {kpis ? (
+                  count
+                ) : (
+                  <span className="inline-block w-2 h-2.5 align-middle rounded bg-slate-300 dark:bg-slate-600 animate-pulse" />
+                )}
               </span>
             </button>
           );
