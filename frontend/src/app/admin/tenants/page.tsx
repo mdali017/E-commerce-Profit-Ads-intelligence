@@ -1,5 +1,6 @@
 "use client";
 
+import { backdropClose } from "@/lib/modal";
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -389,7 +390,7 @@ export default function AdminTenantsPage() {
 
       {/* Tenant Management Slide-Over Drawer */}
       {(selectedTenant || drawerLoading) && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs">
+        <div {...backdropClose(() => setSelectedTenant(null))} className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs">
           <div className="w-full max-w-2xl bg-white dark:bg-slate-900 h-full overflow-y-auto shadow-2xl border-l border-slate-200 dark:border-slate-800 p-6 space-y-6">
             {drawerLoading && !selectedTenant ? (
               <div className="py-12 text-center text-xs text-slate-400">

@@ -1,5 +1,6 @@
 "use client";
 
+import { backdropClose } from "@/lib/modal";
 import { useState, useEffect } from "react";
 import { Product, ProductCreateInput } from "@/types";
 import { X, Calculator, AlertCircle, CheckCircle2 } from "lucide-react";
@@ -103,7 +104,7 @@ export function AddProductModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto">
+    <div {...backdropClose(onClose)} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-xl shadow-2xl overflow-hidden my-8">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">

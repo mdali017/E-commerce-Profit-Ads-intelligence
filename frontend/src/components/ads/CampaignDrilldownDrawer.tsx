@@ -1,5 +1,6 @@
 "use client";
 
+import { backdropClose } from "@/lib/modal";
 import { useEffect, useRef, useState } from "react";
 import {
   CampaignPerformanceItem,
@@ -226,7 +227,7 @@ export function CampaignDrilldownDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs">
+    <div {...backdropClose(onClose)} className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-xs">
       <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">

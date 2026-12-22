@@ -1,5 +1,6 @@
 "use client";
 
+import { backdropClose } from "@/lib/modal";
 import { useEffect, useState } from "react";
 import { authStorage } from "@/lib/auth";
 import { ordersApi, WebhookVerifyResult } from "@/lib/orders";
@@ -61,7 +62,7 @@ export function StoreConnectionModal({
   const tenantId = authStorage.getActiveTenantId() || "";
   const backendBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
-  const checkLiveStatus = async (platform: StorePlatform, showPending = false) => {
+  const checkLiveStatus = async (platform: StorePlatform, showPending = false): Promise<boolean> => {
     try {
       const res = showPending
         ? await ordersApi.verifyWebhook(platform)
@@ -78,6 +79,7 @@ export function StoreConnectionModal({
         setWcSyncFeedback((prev) => (prev?.type === "error" ? null : prev));
         if (onConnected) onConnected();
       }
+      return Boolean(res.verified);
     } catch (err: any) {
       if (showPending) {
         setVerifyResult({
@@ -87,6 +89,7 @@ export function StoreConnectionModal({
           message: err.message || "Unable to verify website webhook connection.",
         });
       }
+      return false;
     }
   };
 
@@ -122,6 +125,11 @@ export function StoreConnectionModal({
     onClose();
   };
 
+  // After a successful connect, leave the success message visible for a moment, then close.
+  const closeSoon = () => {
+    window.setTimeout(handleClose, 1500);
+  };
+
   const handleSelectPlatform = (platform: StorePlatform) => {
     setSelectedPlatform(platform);
     setGuideOpen(false);
@@ -132,8 +140,9 @@ export function StoreConnectionModal({
 
   const handleVerifyConnection = async () => {
     setVerifyingConnection(true);
-    await checkLiveStatus(selectedPlatform, true);
+    const verified = await checkLiveStatus(selectedPlatform, true);
     setVerifyingConnection(false);
+    if (verified) closeSoon();
   };
 
   const wcFormComplete =
@@ -185,6 +194,7 @@ export function StoreConnectionModal({
         setReconnectToken(null);
         setWcSyncFeedback({ type: "success", text: res.message });
         if (onConnected) onConnected();
+        closeSoon();
       } else {
         setWcSyncFeedback({ type: "error", text: res.message });
       }
@@ -358,7 +368,7 @@ def send_order_to_profitpulse(order_data):
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+    <div {...backdropClose(handleClose)} className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
       <div className="relative w-full max-w-2xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-6">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 backdrop-blur-sm">

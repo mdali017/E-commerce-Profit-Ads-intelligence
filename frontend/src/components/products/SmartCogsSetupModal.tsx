@@ -1,5 +1,6 @@
 "use client";
 
+import { backdropClose } from "@/lib/modal";
 import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
 import {
@@ -190,6 +191,11 @@ export function SmartCogsSetupModal({
 
   if (!isOpen) return null;
 
+  // After a finishing action succeeds, leave the success message visible for a moment, then close.
+  const closeSoon = () => {
+    window.setTimeout(onClose, 1500);
+  };
+
   const clearSessionOverviewCache = () => {
     if (typeof window !== "undefined") {
       Object.keys(sessionStorage).forEach((k) => {
@@ -232,6 +238,7 @@ export function SmartCogsSetupModal({
       clearSessionOverviewCache();
       await loadCatalogProducts();
       onSuccess();
+      if (!res.errors || res.errors.length === 0) closeSoon();
     } catch (err: any) {
       setError(err?.message || "Failed to save product costs.");
     } finally {
@@ -304,6 +311,7 @@ export function SmartCogsSetupModal({
       clearSessionOverviewCache();
       await loadCatalogProducts();
       onSuccess();
+      closeSoon();
     } catch (err: any) {
       setError(err?.message || "Failed to apply bulk cost % rule.");
     } finally {
@@ -411,6 +419,7 @@ export function SmartCogsSetupModal({
       clearSessionOverviewCache();
       await loadCatalogProducts();
       onSuccess();
+      if (!res.errors || res.errors.length === 0) closeSoon();
     } catch (err: any) {
       setError(err?.message || "Failed to apply CSV costs.");
     } finally {
@@ -489,7 +498,7 @@ export function SmartCogsSetupModal({
   const isWideModal = activeTab === "sync" && catalogProducts.length > 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
+    <div {...backdropClose(onClose)} className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs overflow-y-auto">
       <div
         className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full ${
           isWideModal ? "max-w-4xl" : "max-w-2xl"
