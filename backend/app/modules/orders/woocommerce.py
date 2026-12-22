@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Dict, Any, Optional, Tuple
 import httpx
 from sqlalchemy import select, and_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis import delete_cache_prefix
@@ -740,41 +741,45 @@ class WooCommerceConnector:
                     message=f"{store_url}-এ সংযোগ করা যায়নি: {e}",
                 )
 
-        # Step 3: Persist verified connection + encrypted Read/Write credentials
+        # Step 3: Persist verified connection + encrypted Read/Write credentials.
+        # Registering the webhook above makes WooCommerce ping our webhook endpoint right away,
+        # and that handler may have already created this tenant's connection row. Re-read it so
+        # we update that row instead of inserting a duplicate (unique tenant+platform index).
         now = datetime.utcnow()
         enc_ck = encrypt_secret(ck)
         enc_cs = encrypt_secret(cs)
+
+        def _apply_connection(row: StoreWebhookConnection) -> None:
+            row.status = "verified"
+            row.source_host = store_url
+            row.webhook_id = registered_webhook_id or row.webhook_id
+            row.last_event_type = "api_connect"
+            row.last_ping_at = now
+            row.verified_at = now
+            row.api_store_url = store_url
+            row.api_consumer_key = enc_ck
+            row.api_consumer_secret = enc_cs
+            row.two_way_sync_enabled = bool(payload.two_way_sync_enabled)
+            row.sync_delete_to_store = bool(payload.sync_delete_to_store)
+
+        conn = await cls._get_wc_connection(db, tenant_id)
         if conn:
-            conn.status = "verified"
-            conn.source_host = store_url
-            conn.webhook_id = registered_webhook_id or conn.webhook_id
-            conn.last_event_type = "api_connect"
-            conn.last_ping_at = now
-            conn.verified_at = now
-            conn.api_store_url = store_url
-            conn.api_consumer_key = enc_ck
-            conn.api_consumer_secret = enc_cs
-            conn.two_way_sync_enabled = bool(payload.two_way_sync_enabled)
-            conn.sync_delete_to_store = bool(payload.sync_delete_to_store)
+            _apply_connection(conn)
         else:
-            conn = StoreWebhookConnection(
-                tenant_id=tenant_id,
-                platform="woocommerce",
-                status="verified",
-                source_host=store_url,
-                webhook_id=registered_webhook_id,
-                last_event_type="api_connect",
-                last_ping_at=now,
-                verified_at=now,
-                api_store_url=store_url,
-                api_consumer_key=enc_ck,
-                api_consumer_secret=enc_cs,
-                two_way_sync_enabled=bool(payload.two_way_sync_enabled),
-                sync_delete_to_store=bool(payload.sync_delete_to_store),
-            )
+            conn = StoreWebhookConnection(tenant_id=tenant_id, platform="woocommerce")
+            _apply_connection(conn)
             db.add(conn)
 
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            # The webhook ping created the row between our read and our insert: update it instead.
+            await db.rollback()
+            conn = await cls._get_wc_connection(db, tenant_id)
+            if not conn:
+                raise
+            _apply_connection(conn)
+            await db.commit()
         await delete_cache_prefix(f"overview:{tenant_id}:")
 
         wh_note = (
