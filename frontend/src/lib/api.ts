@@ -65,7 +65,7 @@ export async function apiClient<T>(
     });
   } catch (err: any) {
     throw new Error(
-      `Cannot connect to backend server at ${API_BASE_URL}. Please ensure the FastAPI server is running.`
+      "সার্ভারের সাথে সংযোগ করা যায়নি। ইন্টারনেট চেক করে কিছুক্ষণ পর আবার চেষ্টা করুন।"
     );
   }
 
